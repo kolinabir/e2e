@@ -675,10 +675,16 @@ await expect(browser.locator('td.price', { within: row })).toHaveText('$12');
   every element it reaches from any of them, each one time, in Playwright's
   order: the matches under the first `within` match, then the new ones under
   the next. With nested `within` matches that is not always document order.
+- A position in the selector applies to those combined matches, not to each
+  `within` match: `browser.locator('.price >> nth=0', { within: rows })` is
+  the first price of all rows, one element, as in Playwright.
 - A leading `//`, `:scope`, and `xpath=..` start at that element, as in
   Playwright.
 - `within` is any locator from `screen` or `browser`, filtered or not. One
   from `frameLocator` keeps its frame, so the result is inside that frame.
+- Under a `within` inside a closed shadow root, a `:scope` combinator
+  (`:scope > li`) on the root's direct child matches nothing. Use `li` or
+  `xpath=./li` there.
 
 | Throws | When |
 | --- | --- |
@@ -696,8 +702,9 @@ await payment.getByLabel('Card number').fill('4242424242424242');
 ```
 
 It returns a `FrameScreen`, a `Screen` whose queries answer from inside the
-frame. In a frame, `locator` takes a CSS or XPath selector, and
-`frameLocator` enters a nested frame. Use the frame's `locator` only when the
+frame. In a frame, `locator` takes a CSS or XPath selector and no options,
+and `frameLocator` enters a nested frame. To scope a selector inside a locator
+in the frame, pass that locator to `browser.locator` as `within`. Use the frame's `locator` only when the
 control has no accessible name, label, placeholder, or test id.
 
 ```ts

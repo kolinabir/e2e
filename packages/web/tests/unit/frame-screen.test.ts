@@ -90,4 +90,14 @@ describe('frame screen', () => {
       expect.objectContaining({ code: 'INVALID_LOCATOR', message: 'browser.locator options must be a plain object' }),
     );
   });
+
+  it("refuses a frame's locator() any options, rather than drop a within", () => {
+    const { browser } = browserWithRecordingContext();
+    const frame = browser.frameLocator('#grid');
+    const call = frame.locator as (selector: string, options: unknown) => unknown;
+    expect(() => call('td', { within: frame.getByRole('row') })).toThrowError(
+      expect.objectContaining({ code: 'INVALID_LOCATOR', message: expect.stringContaining('browser.locator(selector, { within })') }),
+    );
+    expect(minted(frame.locator('td'))).toEqual({ kind: 'frame', selector: '#grid', source: { kind: 'selector', selector: 'td' } });
+  });
 });

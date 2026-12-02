@@ -2067,7 +2067,7 @@ The factory runs once per attempt with an `EngineFixtureContext`:
 | `INVALID_CONFIG` | The factory returns a plain surface, not one declared through `context.fixture`, the first time a test reaches for it. |
 | `APP_URL_REQUIRED` | `app.resolveUrl` on a target that declares no URL. |
 | `POLICY_DENIED` | `app.resolveUrl` with any scheme but `http:` and `https:` (`about:blank` aside). |
-| `INVALID_LOCATOR` | `expressionOf` with a value that is not an e2e locator, or one from another target's screen or another attempt. The message names `api`. |
+| `INVALID_LOCATOR` | `expressionOf` with a value that is not an e2e locator, or one from another target's screen or another engine session. The message names `api`. |
 
 ```ts
 export type EngineFixtureFactory = (context: EngineFixtureContext) => object;

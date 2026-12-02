@@ -276,7 +276,7 @@ export interface EngineFixtureContext {
    * The expression behind a test's locator, to build a new one on (a
    * platform selector scoped inside it, say). Throws `INVALID_LOCATOR`
    * naming `api` for a value that is not an e2e locator, or one made by
-   * another target's screen or another attempt.
+   * another target's screen or another engine session.
    */
   expressionOf(api: string, locator: Locator): LocatorExpression;
   /** Mints a screen scope whose every query is wrapped by `scope` (a nested document, say). */

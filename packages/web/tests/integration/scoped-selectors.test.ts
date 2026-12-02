@@ -84,6 +84,7 @@ describe('a selector scoped inside a locator', () => {
     ['an XPath parent step, which leaves the scope', '[data-testid="a1"]', 'xpath=..', ['a']],
     ['a >> chain', '#a', 'li >> nth=1 >> li', ['a2-inner']],
     ['nested scope matches, in scope order rather than document order', 'article', ':scope > .direct', ['late', 'early']],
+    ['a position, which picks from the matches of every scope match together', 'ul', 'li >> nth=0', ['a1']],
   ])('matches Playwright for %s', async (_case, scope, selector, expected) => {
     expect(await playwright(page.locator(scope).locator(selector))).toEqual(expected);
     expect(await located(css(selector, css(scope)))).toEqual(expected);

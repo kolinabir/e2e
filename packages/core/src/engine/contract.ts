@@ -97,9 +97,11 @@ export interface SemanticQuery {
  * the platform chains one selector after another (Playwright's
  * `scope.locator(selector)` on a document platform), each match once. The
  * order is the platform's: Playwright returns the matches under the first
- * scope match, then the new ones under the next. A tree-only resolver
- * (`resolveExpression`) answers it over the scope's descendants, in document
- * order. An engine that resolves expressions itself must honor `scope`:
+ * scope match, then the new ones under the next. A position inside the
+ * selector (Playwright's `>> nth=`) picks from those combined matches, not
+ * from each scope match's. A tree-only resolver (`resolveExpression`)
+ * answers it over the scope's descendants, in document order, and
+ * `expressionSelectors` lists the scope's selectors too. An engine that resolves expressions itself must honor `scope`:
  * ignoring it matches the whole screen.
  */
 export type LocatorExpression =

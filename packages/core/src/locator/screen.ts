@@ -395,7 +395,7 @@ export function ownedLocator(context: ScreenContext, candidate: unknown, api: st
   if (internals.context.engine.session !== context.engine.session) {
     throw new TestError(
       'INVALID_LOCATOR',
-      `${api} requires a locator made by this screen; the one given belongs to another target's screen or another attempt`,
+      `${api} requires a locator made by this screen; the one given belongs to another target's screen or another engine session`,
     );
   }
   return internals;
