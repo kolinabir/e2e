@@ -146,7 +146,6 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
     description: name === 'type_secret' ? TYPE_SECRET : (tool.description ?? name),
     inputSchema: tool.inputSchema as z.ZodObject,
     readOnly,
-    openWorld: true,
     run: (args) =>
       guarded(name, async (active) => {
         if (!readOnly && active.ctx.step.kind === 'assert') {
@@ -181,7 +180,6 @@ export function stepTools(slot: StepSlot, first: StepExecutorContext, extra: Ext
     description: conclusion.description ?? 'complete_step',
     inputSchema: conclusion.inputSchema as z.ZodObject,
     readOnly: true,
-    openWorld: false,
     run: (args) =>
       guarded('complete_step', async (active) => {
         const answer = await runAction({ complete_step: active.conclusion.tool as SdkTool }, 'complete_step', args);
