@@ -34,14 +34,23 @@ export function defineConfig<const Config extends E2EConfig<ServiceValues<Servic
  * Here the values must be assignable to what the factory reads.
  */
 type CheckedTools<Config, Values> = Config extends { readonly agents?: infer Agents }
-  ? {
-      readonly agents?: {
-        readonly [Name in keyof Agents]: NonNullable<Agents[Name]> extends { readonly tools?: infer Tools }
-          ? { readonly tools?: { readonly [Tool in keyof NonNullable<Tools>]: CheckedTool<NonNullable<Tools>[Tool], Values> } | undefined } | undefined
-          : unknown;
-      } | undefined;
-    }
+  ? { readonly agents?: CheckedAgents<NonNullable<Agents>, Values> | undefined }
   : unknown;
+
+/** Each agents map in a union, with every entry's tools checked against `Values`. */
+type CheckedAgents<Agents, Values> = Agents extends unknown
+  ? { readonly [Name in keyof Agents]: CheckedAgentTools<NonNullable<Agents[Name]>, Values> | undefined }
+  : never;
+
+/** One agents entry (or union of entries), with its tools map checked when present. */
+type CheckedAgentTools<Agent, Values> = Agent extends { readonly tools?: infer Tools }
+  ? { readonly tools?: CheckedToolMap<NonNullable<Tools>, Values> | undefined }
+  : unknown;
+
+/** Each tools map in a union, with every factory entry checked against `Values`. */
+type CheckedToolMap<Tools, Values> = Tools extends unknown
+  ? { readonly [Tool in keyof Tools]: CheckedTool<Tools[Tool], Values> }
+  : never;
 
 /** One tools entry, or an error naming the problem when it is a factory that reads services the config doesn't give it. */
 type CheckedTool<Tool, Values> = Tool extends (context: infer Context) => unknown

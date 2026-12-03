@@ -63,8 +63,8 @@ with a custom `executor`.
 
 | Annotation | Meaning |
 | --- | --- |
-| `mutates: true` | Changes state. Uses an action-budget slot before it runs, failed or not, and runs in order with other actions. Not offered during `agent.assert`. |
-| `mutates: false` | Read-only. Uses no action slot, can run during `agent.assert` with `explore: true`, and may observe the screen or read node properties. |
+| `mutates: true` | Changes state. The call takes a slot of the step's action budget before it runs, failed or not, and runs in order with the other actions. |
+| `mutates: false` | Read-only. Runs without an action slot and may observe the screen or read node properties. |
 | `platforms: ['ios', 'android']` | Offers the tool only on those platforms. Omit it to offer the tool on every target. |
 
 A step that calls a project tool replays from the [cache](/cache#limits-and-gaps)
@@ -105,12 +105,13 @@ export default defineConfig({
 });
 ```
 
-Return the tool right away and call the service inside `execute`. e2e may call
-the function more than once, so don't start anything or keep state in it.
+Return the `defineTool` value synchronously and call the service inside
+`execute`. e2e may call the function more than once, so don't start anything or
+keep state in it.
 
 Return only what the step needs, such as the code rather than the whole email.
-Configured secrets are redacted wherever they match, but other service data
-reaches the model as plain text.
+Configured secrets are redacted from tool results wherever they match, but
+other service data reaches the model as plain text.
 
 <Accordion title="Define the tool in its own file">
   Type the parameter with `ServiceValues` from `e2e` so `defineConfig` checks

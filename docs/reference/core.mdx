@@ -262,9 +262,6 @@ const step = await agent.act('Add the item to the cart', { cacheKey: 'add-to-car
 | `model`, `judge`, `context`, and the rest | an [`agents` entry](/reference/config#agents) | - |
 | [`cache`](#cache) | `AgentCacheOptions` | no cache |
 
-`tools` accepts `defineTool` values only. Because `createAgent` runs no
-services, a function entry throws `INVALID_CONFIG`.
-
 <a id="cache" />
 
 ##### `cache`

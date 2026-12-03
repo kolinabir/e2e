@@ -392,7 +392,7 @@ export type DerivedReason = 'pixels' | 'whole-node' | 'minted-token' | 'date';
 
 /**
  * A gap that ends any replay rather than silently skipping what the grammar
- * cannot reproduce: a project-tool mutation, or a fill whose value was this
+ * cannot reproduce: a project-tool call, or a fill whose value was this
  * run's data, which carries the rule that said so. The wire name stays
  * `tool` for both, as the entries already recorded spell it.
  */

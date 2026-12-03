@@ -1,5 +1,6 @@
 /** Agent, model, and resource-limit resolution. */
 
+import { isPromise } from 'node:util/types';
 import { isStepExecutor, type StepExecutor } from '../agent/executor.ts';
 import { GRAMMAR_TOOL_NAMES, HARNESS_TOOL_NAMES } from '../agent/action-names.ts';
 import { AgentError } from '../agent/error.ts';
@@ -443,7 +444,7 @@ function callToolFactory(factory: AgentToolFactory, services: Readonly<Record<st
   } catch (cause) {
     throw new ConfigurationError('INVALID_CONFIG', `${key} threw while it built its tool: ${errorMessage(cause)}`, { cause });
   }
-  if (returned instanceof Promise) {
+  if (isPromise(returned)) {
     // Nothing awaits the promise, so its rejection would otherwise be unhandled.
     returned.catch(() => undefined);
     throw new ConfigurationError(

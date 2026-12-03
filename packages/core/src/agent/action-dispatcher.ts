@@ -397,36 +397,31 @@ export class ActionDispatcher {
   /**
    * Records project tools through the same budget and operation queue as
    * grammar actions. Every call, read-only too, records a gap in the trace:
-   * what a tool returned can steer the actions after it (a code a service
-   * read from an inbox), and replay cannot read it again.
+   * what a tool returned can steer the actions after it, and replay cannot
+   * read it again.
    */
-  async runTool<T>(call: { name: string; mutates: boolean }, body: () => Promise<T>): Promise<T> {
-    const name = `${PROJECT_TOOL_EVENT_PREFIX}${call.name}` as const;
-    const run = (): Promise<T> => instrumentPhase(this.runtime, { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name }, body);
-    if (!call.mutates) {
+  runTool<T>(call: { name: string; mutates: boolean }, body: () => Promise<T>): Promise<T> {
+    const run = async (): Promise<T> => {
       this.accounting.checkpoint();
       if (this.accounting.closed) throw new AgentError('CANCELLED', 'the step has ended');
-      // Recorded outside the queue: a read-only tool may call `observe()`,
-      // `read()`, or be called from inside a mutating tool, which would wait
-      // on the queue and deadlock. `typedRun` stays intact so a split code
-      // typed before and after a read-only tool still moves the gap back to
-      // its first piece.
+      if (call.mutates) {
+        this.assertAllowed('tool');
+        this.accounting.reserveAction();
+        await this.before();
+        this.typedRun = [];
+      }
+      // `typedRun` stays intact for read-only calls so a split code typed
+      // before and after one still moves the gap back to its first piece.
       this.options.trace()?.recordGap(call.name);
-      return run();
-    }
-    return this.queue.run(async () => {
-      this.accounting.checkpoint();
-      if (this.accounting.closed) throw new AgentError('CANCELLED', 'the step has ended');
-      this.assertAllowed('tool');
-      this.accounting.reserveAction();
-      await this.before();
-      this.typedRun = [];
-      this.options.trace()?.recordGap(call.name);
-      const value = await run();
-      this.armAfter('tool');
-      await this.notify('tool', (fields) => ({ ...fields, action: name, summary: `ran ${call.name}` }));
+      const name = `${PROJECT_TOOL_EVENT_PREFIX}${call.name}`;
+      const value = await instrumentPhase(this.runtime, { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name }, body);
+      if (call.mutates) {
+        this.armAfter('tool');
+        await this.notify('tool', (fields) => ({ ...fields, action: `${PROJECT_TOOL_EVENT_PREFIX}${call.name}`, summary: `ran ${call.name}` }));
+      }
       return value;
-    });
+    };
+    return call.mutates ? this.queue.run(run) : run();
   }
 
   private get session() {

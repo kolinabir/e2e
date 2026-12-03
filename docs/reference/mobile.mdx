@@ -1241,7 +1241,7 @@ tools: { ...mobileTools(iphone, pixel), mobileData },
 - Spread `selection` into a call so it reaches the worker's device even
   before the session has an app open, as the engine's own calls do.
 - Client calls are not steps: the report shows the tool call, not what the
-  client did, and a cache replay runs a project tool live.
+  client did, and a cache replay hands off to the agent at a project tool.
 - Client calls skip e2e's guards, as with `unstable_raw`. A snapshot or
   screenshot a tool returns is not redacted or masked, even after a secret
   fill, nothing waits for the screen to settle after a call, and a tool

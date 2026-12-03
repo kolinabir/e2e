@@ -315,7 +315,9 @@ export class TraceRecorder {
       return;
     }
     if (this.actions.length >= this.maxActions) {
-      this.truncated = true;
+      // An earlier gap already ends replay, so extra actions past the cap do
+      // not invalidate the replayable prefix.
+      if (!this.actions.some((entry) => entry.name === 'tool')) this.truncated = true;
       return;
     }
     this.actions.push(action);

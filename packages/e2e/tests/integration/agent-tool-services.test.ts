@@ -1,12 +1,12 @@
 /**
  * Tool factories through the built runner: an `agent.act` tool built from
- * the services calls them from a worker process, a factory that throws or returns no tool fails the run before any app
- * command starts, a run with nothing to run calls no factory, a secret a
- * factory names reaches neither the model nor the report, an exploring
- * assertion gets a read-only service tool, `e2e mcp` lists and runs a
- * factory tool and stops or keeps its services when a factory fails, and
- * `openHost` builds the tools from its host's services and stops them when a
- * factory fails.
+ * the services calls them from a worker process, a factory that throws or
+ * returns no tool fails the run before any app command starts, a run with
+ * nothing to run calls no factory, a secret in a thrown factory error is
+ * redacted in the report, an exploring assertion gets a read-only service
+ * tool, `e2e mcp` lists and runs a factory tool and stops or keeps its
+ * services when a factory fails, and `openHost` builds the tools from its
+ * host's services and stops them when a factory fails.
  */
 
 import { existsSync, readFileSync } from 'node:fs';
@@ -26,7 +26,7 @@ const { SessionHost } = (await import(sessionModule)) as typeof import('../../sr
 const resolveModule = new URL('../../dist/config/resolve-run.js', import.meta.url).href;
 const { resolveConfig } = (await import(resolveModule)) as typeof import('../../src/config/resolve-run.ts');
 
-/** A configured secret: what the model, the report, and an MCP client never read. */
+/** A configured secret that must stay redacted in the report. */
 const TOKEN = 'tok-Secret-9Xq2Lp7';
 
 /** Reads the inbox with the project tool, then passes when the tool returned `expected`. */
@@ -272,7 +272,6 @@ test('the inbox has a code', async ({ agent }) => {
     /** A config on the fake engine with the inbox service and `tools`. */
     const mcpConfig = (events: string[], tools: NonNullable<E2EConfig['agents']>[string]): E2EConfig => ({
       targets: [{ name: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }],
-      secrets: { key: TOKEN },
       services: { inbox: inboxService(events) },
       agents: { default: tools },
     });

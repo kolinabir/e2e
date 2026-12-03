@@ -2199,6 +2199,10 @@ defineConfig({ services: { mailbox }, targets: [{ engine: paneEngine }], agents:
 // A factory that reads a service the config may leave out is refused.
 // @ts-expect-error mailbox is missing when the condition is false
 defineConfig({ services: withMailbox ? { mailbox } : {}, targets: [{ engine: paneEngine }], agents: { default: { tools: { inboxTool } } } });
+// @ts-expect-error nullable agents still checks tool factories
+defineConfig({ targets: [{ engine: paneEngine }], agents: withMailbox ? { default: { tools: { inboxTool } } } : undefined });
+// @ts-expect-error union tools map still checks tool factories
+defineConfig({ targets: [{ engine: paneEngine }], agents: { default: { tools: withMailbox ? { inboxTool } : { lookupTool } } } });
 // A factory returns its tool synchronously.
 // @ts-expect-error a tool factory can't return a promise
 defineConfig({ targets: [{ engine: paneEngine }], agents: { default: { tools: { later: async () => lookupTool } } } });
