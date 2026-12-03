@@ -18,7 +18,7 @@ import { openInteractiveStep, type InteractiveStep } from '../agent/interactive-
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import type { ResolvedConfig, ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import { launchesPinnedApp } from '@e2e-dev/core/lib/config/targets';
-import { classifyError, ConfigurationError, errorMessage, InfrastructureError, serializeError, withHint, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
+import { classifyError, ConfigurationError, errorMessage, InfrastructureError, serializeError, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { checkAgentTools, resolveAgentTools } from '@e2e-dev/core/lib/config/agent';
 import { NEVER_ABORTS, abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
@@ -470,36 +470,24 @@ export class SessionHost {
       // running keeps the services that the first session started, even when
       // the edit removes every service: this session may share an app
       // process with a session that uses them.
-      let reusedServices = 'file' in source;
       if ('file' in source) {
         // The `force` signal never aborts. The server handles one Ctrl+C or
         // SIGTERM and stops every session. A second signal ends the process,
         // so there's no later signal to pass on.
         services = await this.services.acquire(
           source.file,
-          (scope) => {
-            reusedServices = false;
-            return startServices(config.services, scope, NEVER_ABORTS, {
+          (scope) =>
+            startServices(config.services, scope, NEVER_ABORTS, {
               starting: () => undefined,
               ready: (name, durationMs) => this.log('info', `service "${name}" started in ${durationMs} ms`),
               stopFailed: (cause) => this.log('warning', `cleanup after a failed start: ${errorMessage(cause)}`),
-            }, config);
-          },
+            }, config),
           abort.signal,
         );
       }
       const serviceValues = copyServiceValues(services.wire, services.call);
       // A tool factory that throws or returns no tool fails the open here, before the app command starts.
-      try {
-        checkAgentTools(config.agents, serviceValues);
-      } catch (cause) {
-        if (!reusedServices) throw cause;
-        throw new ConfigurationError(
-          'INVALID_CONFIG',
-          withHint(errorMessage(cause), 'the tool factories read the services an earlier session started from this config file; after editing the services, close every open session so the next one starts them afresh'),
-          { cause },
-        );
-      }
+      checkAgentTools(config.agents, serviceValues);
 
       const attempt = await openStandaloneAttempt({
         // A session records video only between start_recording and

@@ -6,13 +6,13 @@
 import type { expectationBrand, targetAnnotation, testCaseBrand } from './internal/brands.ts';
 import type { CredentialConfig, Secret, SecretConfig } from './config/secrets.ts';
 import type { Unique } from './params.ts';
-import type { StepExecutor } from './agent/executor.ts';
 import type { RecordedAction } from './cache/trace.ts';
 import type { PROJECT_TOOL_EVENT_PREFIX } from './agent/action-names.ts';
 import type { StepCacheInfo } from './run/steps.ts';
 import type { EngineHandle } from './engine/index.ts';
 import type { KeyModifier, Momentum, ScrollDirection, ScrollEdge, SelectOption, ViewportPoint } from './engine/contract.ts';
 import type { CacheStore } from './cache/store.ts';
+import type { AgentConfigEntry } from './types/agent-config.ts';
 import type { ConfigBase, ConfigFixtures, FixtureDefinitions, FixtureOverrides, InferredConfig, OmitEach, PickEach, SelectedFixtures, TestOverrides, WorkerFixtures } from './types/fixtures.ts';
 
 export type { KeyModifier, Momentum, ScrollDirection, ScrollEdge, SelectOption } from './engine/contract.ts';
@@ -2005,11 +2005,9 @@ export interface AgentTool {
 
 /**
  * A function that returns a project tool from the values of the configured
- * services, for a tool that calls a service. It is called with the `services`
- * object tests get: once in the runner after services start to validate it,
- * once per worker in `e2e run` and `e2e explore`, once per session in
- * `e2e mcp`, and once per host in `openHost`. It must return a `defineTool`
- * value synchronously.
+ * services, for a tool that calls a service. Called with the `services`
+ * object tests get, possibly more than once. Returns a `defineTool` value
+ * synchronously.
  *
  * TypeScript compares the parameters of a function type one way, so a
  * config from `defineConfig`, whose factory reads its own services, wouldn't
@@ -2065,40 +2063,11 @@ export interface AgentOptions {
 /**
  * One entry of `agents`: the built-in agent with its options, or a custom
  * brain under `executor`. Each entry starts from the built-in defaults; no
- * agent inherits another's values, `default`'s included. `Services` is the
- * type of `services` passed to a tool factory, and `Tool` the type of one
- * `tools` entry.
+ * agent inherits another's values, `default`'s included. A `tools` entry is a
+ * `defineTool` value or a factory that returns one; `Services` is the type
+ * of `services` passed to a factory.
  */
-export type AgentConfig<Services = Readonly<Record<string, unknown>>, Tool = AgentToolEntry<Services>> = AgentOptions &
-  (
-    | {
-        executor?: never;
-        /**
-         * How the acting agent should work, appended to the built-in execution
-         * rules: its persona, its caution, what it verifies before it finishes.
-         * Only the act loop reads it. The judges behind `assert`, `waitFor`,
-         * and `extract` never see it, so nothing here can talk a judge into a
-         * verdict.
-         */
-        system?: string;
-        /**
-         * Project tools, offered beside the built-in toolset: each from
-         * `defineTool`, or a factory that returns one from the services. An
-         * `undefined` entry is the tool left out.
-         */
-        tools?: Readonly<Record<string, Tool | undefined>>;
-      }
-    | {
-        /**
-         * A custom brain `agent.act()` dispatches to instead of the built-in
-         * agent. The model, judge, budgets, and context still apply; `system`
-         * and `tools` belong to the built-in agent and are rejected here.
-         */
-        executor: StepExecutor;
-        system?: never;
-        tools?: never;
-      }
-  );
+export type AgentConfig<Services = Readonly<Record<string, unknown>>> = AgentConfigEntry<AgentToolEntry<Services>>;
 
 /**
  * The project half of `E2EConfig`: targets, agents, the replay cache,

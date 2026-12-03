@@ -479,7 +479,7 @@ class LoopRun {
    * happen to interleave.
    */
   private inTurnOrder(tools: ToolSet): ToolSet {
-    const recorded = Object.create(null) as Record<string, ToolSet[string]>;
+    const recorded: Record<string, ToolSet[string]> = {};
     for (const [name, tool] of Object.entries(tools)) {
       if (tool.execute === undefined) {
         recorded[name] = tool;
@@ -498,7 +498,10 @@ class LoopRun {
           // after them. A call the SDK refused never starts, so it is not
           // waited on. This call is known before it waits, so the calls
           // after it and a verdict wait for it.
-          const earlier = before.flatMap((call) => this.ranCalls.get(call.toolCallId) ?? []);
+          // Waiting on the last call that started is enough: it started only
+          // once the one before it had settled.
+          const previous = before.findLast((call) => this.ranCalls.has(call.toolCallId));
+          const earlier = previous === undefined ? undefined : this.ranCalls.get(previous.toolCallId);
           let settle: (problem: string | undefined) => void = () => {};
           this.ranCalls.set(options.toolCallId, new Promise((resolve) => {
             settle = resolve;
@@ -516,8 +519,8 @@ class LoopRun {
             void tracked.problem.then(settle);
             return tracked.result;
           };
-          if (earlier.length === 0) return run();
-          return Promise.all(earlier).then(async () => {
+          if (earlier === undefined) return run();
+          return earlier.then(async () => {
             const result = run();
             if (!isAsyncIterable(result)) return await result;
             // A waiting call's result is a promise, so an iterable result is
@@ -1033,7 +1036,8 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
   return typeof value === 'object' && value !== null && typeof (value as { then?: unknown }).then === 'function';
 }
 
-function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
+/** True for a value `for await` reads, such as what an `async *execute()` tool returns. */
+export function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
   return typeof value === 'object' && value !== null && Symbol.asyncIterator in value;
 }
 

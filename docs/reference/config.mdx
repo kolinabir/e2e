@@ -65,12 +65,7 @@ export default defineConfig({
 export function defineConfig<
   const Config extends E2EConfig<ServiceValues<Services>>,
   Services extends Readonly<Record<string, Service | undefined>> = {},
->(
-  config: Config &
-    { readonly services?: Services } &
-    { readonly [Key in Exclude<keyof Config, keyof E2EConfig>]: never } &
-    CheckedTools<Config, NoInfer<ServiceValues<Services>>>,
-): Config;
+>(config: Config & { readonly services?: Services } & { readonly [Key in Exclude<keyof Config, keyof E2EConfig>]: never }): Config;
 ```
 
 ### Top level
@@ -1217,37 +1212,26 @@ With `executor` it is `INVALID_CONFIG`: the executor brings its own prompt.
 
 #### `tools`
 
-Project tools from `defineTool` (`e2e/agent`), offered beside the built-in
-toolset. Each entry is a `defineTool` value or a synchronous factory
-`({ services }) => defineTool(...)` that receives the configured
-[`services`](#services).
+Custom tools the agent can call alongside the built-in actions. Each entry is
+a `defineTool` value (`e2e/agent`), or a synchronous function
+`({ services }) => defineTool(...)` to read configured [services](#services).
 
 ```ts
 tools: {
   lookupOrder,
-  readInbox: ({ services }) =>
-    defineTool(
-      tool({
-        description: 'Read emails sent to an address',
-        inputSchema: z.object({ address: z.string() }),
-        execute: async ({ address }) => services.email.received(address),
-      }),
-      { mutates: false },
-    ),
+  readInbox: ({ services }) => defineTool(readInboxTool(services.email), { mutates: false }),
 },
 ```
 
-- Factories must be pure and synchronous: e2e calls each one after services
-  start (before app commands start) to validate it, and may call it again in
-  each worker. Call service methods inside `execute`, not in the factory body.
+- Return the `defineTool` value synchronously with no side effects, and call
+  services inside `execute`. An invalid function fails the run before your app
+  command starts.
 - `tools` beside `executor` is `INVALID_CONFIG`: the executor brings its own
   tools. An entry set to `undefined` is the tool left out.
-- In `defineConfig`, inline factories infer `services` from `config.services`,
-  and annotated factories from separate files are type-checked against it.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | A tool uses a reserved name, isn't a `defineTool` value or function, or a factory throws, returns a `Promise`, or returns something other than a `defineTool` value with an `execute` function. |
+| `INVALID_CONFIG` | A tool takes a reserved name, an entry isn't a `defineTool` value or function, or a function throws, returns a `Promise`, or returns anything but a `defineTool` value with `execute`. |
 
 See [Project tools](/tools#use-a-service-from-a-tool).
 
@@ -1435,8 +1419,7 @@ entry set to `undefined` starts nothing, and its value in tests is
 
 One instance of each service is shared across all workers. The values are
 available in tests through the [`services` fixture](/reference/test#services),
-in the argument to an [`env` function](#command) on `app.command`, and in
-[`tools`](#tools) factory functions. See [Services](/services) for a full
+in the argument to an [`env` function](#command) on `app.command`, and in a [`tools`](#tools) function. See [Services](/services) for a full
 example.
 
 | Throws | When |
@@ -1851,8 +1834,7 @@ way TypeScript resolves it:
 
 ### `E2EConfig`
 
-`Services` is the type of `services` passed to an `env` function and to agent
-tool factories, inferred by `defineConfig`.
+`defineConfig` infers `Services` from your `services` map.
 
 ```ts
 export interface E2EConfig<Services = Readonly<Record<string, unknown>>> {
@@ -2015,19 +1997,19 @@ export interface AgentOptions {
   providerOptions?: Readonly<Record<string, ProviderOptions[string] | undefined>>;
 }
 
-export type AgentToolFactory<Services = Readonly<Record<string, unknown>>> = {
-  tool(context: { readonly services: Services }): AgentTool;
-}['tool'];
+export type AgentToolFactory<Services = Readonly<Record<string, unknown>>> = (
+  context: { readonly services: Services },
+) => AgentTool;
 
 export type AgentToolEntry<Services = Readonly<Record<string, unknown>>> =
   | AgentTool
   | AgentToolFactory<Services>;
 
-export type AgentConfig<Services = Readonly<Record<string, unknown>>, Tool = AgentToolEntry<Services>> = AgentOptions &
+export type AgentConfig<Services = Readonly<Record<string, unknown>>> = AgentOptions &
   (
     | {
         system?: string;
-        tools?: Readonly<Record<string, Tool | undefined>>;
+        tools?: Readonly<Record<string, AgentToolEntry<Services> | undefined>>;
       }
     | {
         executor: StepExecutor;

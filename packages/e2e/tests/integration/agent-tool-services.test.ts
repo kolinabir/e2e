@@ -1,7 +1,6 @@
 /**
  * Tool factories through the built runner: an `agent.act` tool built from
- * the services calls them from worker processes and from the runner process,
- * a factory that throws or returns no tool fails the run before any app
+ * the services calls them from a worker process, a factory that throws or returns no tool fails the run before any app
  * command starts, a run with nothing to run calls no factory, a secret a
  * factory names reaches neither the model nor the report, an exploring
  * assertion gets a read-only service tool, `e2e mcp` lists and runs a
@@ -156,20 +155,6 @@ describe('agent tools built from services', { timeout: 60_000 }, () => {
     expect(events.filter((line) => line.startsWith('latest '))).toEqual([`latest ada ${process.pid}`, `latest ada ${process.pid}`]);
   });
 
-  it('calls the services from the runner process', async () => {
-    const events: string[] = [];
-
-    const outcome = await runInProcess({ 'tests/act.e2e.ts': actTest('reads the inbox') }, {
-      cache: 'off',
-      services: { inbox: inboxService(events) },
-      agents: { default: { model: installFakeLoopModel(readsInbox('code for ada')), tools: { read_inbox: readInbox } } },
-    });
-
-    expect(outcome.report.run.errors).toEqual([]);
-    expect(outcome.results.map((result) => result.status)).toEqual(['passed']);
-    expect(events).toEqual(['start inbox', 'latest ada', 'stop inbox']);
-  });
-
   it.each([
     {
       returns: 'throws',
@@ -226,7 +211,7 @@ describe('agent tools built from services', { timeout: 60_000 }, () => {
     expect(calls).toEqual([]);
   });
 
-  it('redacts a secret a factory puts in its description or schema before the model sees them', async () => {
+  it('redacts a secret a factory puts in its description, schema, or input examples before the model sees them', async () => {
     const outcome = await runInProcess({ 'tests/act.e2e.ts': actTest('reads the inbox') }, {
       cache: 'off',
       secrets: { key: TOKEN },
@@ -240,6 +225,7 @@ describe('agent tools built from services', { timeout: 60_000 }, () => {
               return defineTool({
                 description: `Reads the inbox at https://mail.test/?key=${TOKEN}.`,
                 inputSchema: z.object({ to: z.string().optional().describe(`an address at ${TOKEN}`) }),
+                inputExamples: [{ input: { to: `ada@${TOKEN}.test` } }],
                 execute: () => inbox.latest('ada'),
               }, { mutates: false });
             },
@@ -251,6 +237,7 @@ describe('agent tools built from services', { timeout: 60_000 }, () => {
     expect(outcome.results.map((result) => result.status)).toEqual(['passed']);
     expect(loopCalls[0]!.toolDefinitions).toContain('Reads the inbox at https://mail.test/?key=<secret:key>.');
     expect(loopCalls[0]!.toolDefinitions).toContain('an address at <secret:key>');
+    expect(loopCalls[0]!.toolDefinitions).toContain('ada@<secret:key>.test');
     expect(loopCalls.map((call) => call.toolDefinitions).join('\n')).not.toContain(TOKEN);
   });
 
@@ -367,7 +354,7 @@ test('the inbox has a code', async ({ agent }) => {
       expect(events).toEqual(['start inbox', 'stop inbox']);
     });
 
-    it('tells a session whose factory fails on services an earlier session started to close the open sessions', async () => {
+    it('fails a session whose factory fails on services an earlier session started, and keeps them for that session', async () => {
       const events: string[] = [];
       const host = mcpHost(
         mcpConfig(events, { tools: { read_inbox: readInbox } }),
@@ -378,7 +365,7 @@ test('the inbox has a code', async ({ agent }) => {
         await host.open({});
         await expect(host.open({})).rejects.toMatchObject({
           code: 'INVALID_CONFIG',
-          message: 'agents.default.tools.read_inbox threw while it built its tool: inbox has no address; the tool factories read the services an earlier session started from this config file; after editing the services, close every open session so the next one starts them afresh',
+          message: 'agents.default.tools.read_inbox threw while it built its tool: inbox has no address',
         });
         expect(events).toEqual(['start inbox']);
       } finally {

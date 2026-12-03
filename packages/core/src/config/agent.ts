@@ -339,10 +339,9 @@ function resolveTools(value: unknown, label: string, allowFactories: boolean): R
       `${label}.tools must be an object of tools by name, each from defineTool`,
     );
   }
-  // Collected as entries: `Object.fromEntries` defines each key, so a tool
-  // named `__proto__` stays a tool and never becomes the record's prototype.
   const tools: [string, AgentToolEntry][] = [];
-  for (const [name, entry] of Object.entries(definedEntries(value))) {
+  for (const [name, entry] of Object.entries(value)) {
+    if (entry === undefined) continue;
     const key = `${label}.tools.${name}`;
     if (isToolFactory(entry)) {
       if (!allowFactories) {
@@ -403,6 +402,7 @@ export function resolveAgentTools(
   /** The config path of the agent in diagnostics: `agents.default`. */
   label: string,
 ): Readonly<Record<string, AgentTool>> {
+  if (isStatic(entries)) return entries;
   let byServices = builtTools.get(entries);
   if (byServices === undefined) {
     byServices = new WeakMap();
@@ -430,6 +430,11 @@ export function checkAgentTools(
   for (const [name, agent] of agents) resolveAgentTools(agent.tools, services, `agents.${name}`);
 }
 
+/** True when no entry is a factory, so the tools are the entries themselves. */
+function isStatic(entries: Readonly<Record<string, AgentToolEntry>>): entries is Readonly<Record<string, AgentTool>> {
+  return !Object.values(entries).some(isToolFactory);
+}
+
 /** One factory's tool, checked as config resolution checks a `defineTool` value. */
 function callToolFactory(factory: AgentToolFactory, services: Readonly<Record<string, unknown>>, key: string): AgentTool {
   let returned: unknown;
@@ -438,9 +443,9 @@ function callToolFactory(factory: AgentToolFactory, services: Readonly<Record<st
   } catch (cause) {
     throw new ConfigurationError('INVALID_CONFIG', `${key} threw while it built its tool: ${errorMessage(cause)}`, { cause });
   }
-  if (typeof returned === 'object' && returned !== null && 'then' in returned && typeof returned.then === 'function') {
+  if (returned instanceof Promise) {
     // Nothing awaits the promise, so its rejection would otherwise be unhandled.
-    void Promise.resolve(returned).catch(() => undefined);
+    returned.catch(() => undefined);
     throw new ConfigurationError(
       'INVALID_CONFIG',
       `${key} returned a promise; a tool factory returns its defineTool value synchronously, and the tool's execute function awaits the service`,

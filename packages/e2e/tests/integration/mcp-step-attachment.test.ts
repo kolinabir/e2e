@@ -751,7 +751,7 @@ export default {
     expect(await held.exited).toBe(0);
   });
 
-  it("builds a tool factory from the config's services in a session and in an attachment, and the tool calls them in the run's process", async () => {
+  it("builds a tool factory from the config's services in an attachment, and the tool calls them in the run's process", async () => {
     const config = `import { appendFileSync } from 'node:fs';
 ${CONFIG.replace('export default {', `const inbox = {
   async *start() {
@@ -774,20 +774,13 @@ export default {
         }, { mutates: false }),`)}`;
 
     const dir = project(`await screen.pause(); ${STEP}`, config);
-    const { client } = await mcp(dir);
-    const normal = await openSession(client);
-
-    expect(await toolNames(client, normal.session)).toContain('inbox_code');
-    expect((await invoke(client, 'tools', { session: normal.session, tool: 'inbox_code' })).text).toContain('Reads the newest code the inbox received.');
-    expect(await invoke(client, 'call', { session: normal.session, tool: 'inbox_code', args: { to: 'ada' } })).toEqual({ text: 'code for ada', isError: false });
-    expect((await invoke(client, 'close_session', { session: normal.session })).isError).toBe(false);
-
     const held = await pause(dir);
+    const { client } = await mcp(dir);
     const attached = await openSession(client, { attach: held.id });
 
     expect(await toolNames(client, attached.session)).toContain('inbox_code');
     expect(await invoke(client, 'call', { tool: 'inbox_code', args: { to: 'grace' } })).toEqual({ text: 'code for grace', isError: false });
-    expect(readFileSync(path.join(dir, 'events.log'), 'utf8')).toBe('latest ada\nlatest grace\n');
+    expect(readFileSync(path.join(dir, 'events.log'), 'utf8')).toBe('latest grace\n');
 
     expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
     expect(await held.exited).toBe(0);

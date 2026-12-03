@@ -34,13 +34,14 @@ export function defineConfig<const Config extends E2EConfig<ServiceValues<Servic
  * Here the values must be assignable to what the factory reads.
  */
 type CheckedTools<Config, Values> = Config extends { readonly agents?: infer Agents }
-  ? { readonly agents?: { readonly [Name in keyof Agents]: CheckedAgent<Agents[Name], Values> } | undefined }
+  ? {
+      readonly agents?: {
+        readonly [Name in keyof Agents]: NonNullable<Agents[Name]> extends { readonly tools?: infer Tools }
+          ? { readonly tools?: { readonly [Tool in keyof NonNullable<Tools>]: CheckedTool<NonNullable<Tools>[Tool], Values> } | undefined } | undefined
+          : unknown;
+      } | undefined;
+    }
   : unknown;
-
-/** One agents entry, with its tools checked when it has them. */
-type CheckedAgent<Agent, Values> = Agent extends { readonly tools?: infer Tools }
-  ? Agent & { readonly tools?: { readonly [Name in keyof NonNullable<Tools>]: CheckedTool<NonNullable<Tools>[Name], Values> } | undefined }
-  : Agent;
 
 /** One tools entry, or an error naming the problem when it is a factory that reads services the config doesn't give it. */
 type CheckedTool<Tool, Values> = Tool extends (context: infer Context) => unknown

@@ -168,30 +168,9 @@ reads only the emails sent to it.
 
 ## Use a service in agent tools
 
-To let an agent call a service during `agent.act`, add a synchronous factory
-entry to `agents.<name>.tools` in `defineConfig`:
-
-```ts title="e2e.config.ts fragment"
-agents: {
-  default: {
-    model,
-    tools: {
-      readInbox: ({ services }) =>
-        defineTool(
-          tool({
-            description: 'Read emails sent to an address',
-            inputSchema: z.object({ address: z.string() }),
-            execute: async ({ address }) => services.email.received(address),
-          }),
-          { mutates: false },
-        ),
-    },
-  },
-},
-```
-
-See [Use a service from a tool](/tools#use-a-service-from-a-tool) for
-separate-file typing, lifecycle rules, and replay behavior.
+An agent tool can call a service too. Make the `tools` entry a function that
+takes `{ services }`, as
+[Use a service from a tool](/tools#use-a-service-from-a-tool) shows.
 
 ## What a service can yield
 

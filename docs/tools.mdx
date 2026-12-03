@@ -63,17 +63,17 @@ with a custom `executor`.
 
 | Annotation | Meaning |
 | --- | --- |
-| `mutates: true` | Changes state. Takes a slot of the step's action budget before it runs, failed or not, and runs in order with the other actions. Isn't offered during `agent.assert`. |
-| `mutates: false` | Read-only. Runs without an action slot, can run during `agent.assert`, and may observe the screen or read node properties. |
+| `mutates: true` | Changes state. Uses an action-budget slot before it runs, failed or not, and runs in order with other actions. Not offered during `agent.assert`. |
+| `mutates: false` | Read-only. Uses no action slot, can run during `agent.assert` with `explore: true`, and may observe the screen or read node properties. |
 | `platforms: ['ios', 'android']` | Offers the tool only on those platforms. Omit it to offer the tool on every target. |
 
-Every project tool, read-only included, ends [replay cache](/cache#limits-and-gaps)
-replay for the step so the agent runs that part live.
+A step that calls a project tool replays from the [cache](/cache#limits-and-gaps)
+only up to that call, and the agent finishes the step live.
 
 ## Use a service from a tool
 
-To let a tool call a configured [service](/services), pass a synchronous
-factory function `({ services }) => defineTool(...)` as that entry in `tools`:
+To call a [service](/services) from a tool, make the `tools` entry a function.
+It receives your config's `services` and returns the tool:
 
 ```ts title="e2e.config.ts"
 import { defineConfig } from 'e2e';
@@ -105,36 +105,35 @@ export default defineConfig({
 });
 ```
 
-Use `defineConfig` so `services` is inferred from your config's `services` map.
-In a separate tool file, annotate the parameter with `ServiceValues` from
-`e2e/agent` (or `e2e`), and `defineConfig` checks it against `config.services`:
+Return the tool right away and call the service inside `execute`. e2e may call
+the function more than once, so don't start anything or keep state in it.
 
-```ts title="tools/inbox.ts"
-import { defineTool, type ServiceValues } from 'e2e/agent';
-import { tool } from 'ai';
-import { z } from 'zod';
-import type { email } from '../services/email.ts';
+Return only what the step needs, such as the code rather than the whole email.
+Configured secrets are redacted wherever they match, but other service data
+reaches the model as plain text.
 
-export const readInbox = ({ services }: { services: ServiceValues<{ email: typeof email }> }) =>
-  defineTool(
-    tool({
-      description: 'Read emails sent to an address',
-      inputSchema: z.object({ address: z.string() }),
-      execute: async ({ address }) => services.email.received(address),
-    }),
-    { mutates: false },
-  );
-```
+<Accordion title="Define the tool in its own file">
+  Type the parameter with `ServiceValues` from `e2e` so `defineConfig` checks
+  that your config starts the services the tool reads:
 
-- Keep factories pure and synchronous. e2e calls each factory after services
-  start (before app commands start) to validate the config, and may call it
-  again in each worker. Call service methods inside `execute`, not in the
-  factory body.
-- Return only the fields the agent needs. Service data isn't treated as a
-  configured secret, so it reaches the model and AI trace as plain text, and
-  large structured outputs are trimmed.
-- Treat external service content, such as email bodies, as untrusted input. e2e
-  instructs the model to read tool outputs as data with no policy authority.
+  ```ts title="tools/inbox.ts"
+  import type { ServiceValues } from 'e2e';
+  import { defineTool } from 'e2e/agent';
+  import { tool } from 'ai';
+  import { z } from 'zod';
+  import type { email } from '../services/email.ts';
+
+  export const readInbox = ({ services }: { services: ServiceValues<{ email: typeof email }> }) =>
+    defineTool(
+      tool({
+        description: 'Read emails sent to an address',
+        inputSchema: z.object({ address: z.string() }),
+        execute: async ({ address }) => services.email.received(address),
+      }),
+      { mutates: false },
+    );
+  ```
+</Accordion>
 
 ## Observe from a tool
 
@@ -227,9 +226,6 @@ that needs a raw driver session gets the running device's client from
 ## Next
 
 <CardGroup cols={2}>
-  <Card title="Services" icon="server" href="/services">
-    Start app dependencies and expose them to tests and agent tools.
-  </Card>
   <Card title="Custom executors" icon="gears" href="/executors">
     Replace the prompt or decision loop.
   </Card>

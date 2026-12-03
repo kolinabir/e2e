@@ -10,8 +10,7 @@ import { allocateTargetPorts } from './app-ports.ts';
 import { processSecrets, registerProviderKeys, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { warnOfNodeDebug } from './node-debug.ts';
 import { selectTarget } from './select-target.ts';
-import { openStandaloneHost, type HostedReport } from './standalone-kinds.ts';
-import type { StandaloneHost } from '@e2e-dev/core/lib/run/standalone';
+import { openStandaloneHost } from './standalone-kinds.ts';
 import { copyServiceValues, startServices } from './services.ts';
 import { checkAgentTools } from '@e2e-dev/core/lib/config/agent';
 import type { StepProgress, StepRecord } from '@e2e-dev/core/lib/run/steps';
@@ -104,22 +103,20 @@ async function openHostWorker<Fixtures extends object>(options: OpenHostOptions)
 
     const serviceValues = copyServiceValues(services.wire, services.call);
 
-    let host: StandaloneHost<HostedReport>;
-
-    try {
+    const host = await Promise.resolve().then(() => {
       // A tool factory that throws or returns no tool fails here, before the app command starts.
       checkAgentTools(config.agents, serviceValues);
 
-      host = await openStandaloneHost({
+      return openStandaloneHost({
         config, target, headed: options.headed ?? false, env, signal,
         services: serviceValues,
         ...(options.onNotice === undefined ? {} : { notice: options.onNotice }),
       });
-    } catch (cause) {
+    }).catch(async (cause: unknown) => {
       await services.stop((failure) => notice(`cleanup after a failed start: ${errorMessage(failure)}`));
 
       throw cause;
-    }
+    });
 
     const closeHost = async (): Promise<readonly SerializedError[]> => {
       try {

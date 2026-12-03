@@ -507,7 +507,6 @@ describe('e2e/core', { timeout: 60_000 }, () => {
       const read = { toolName: 'read', input: {} };
 
       it.each([
-        { batch: '[tap, a fast read]', tool: fast, first: (prompt: string) => [add(prompt), read], second: (screen: string) => [coupon(screen), pay(screen)], recorded: ['tap', 'tool', 'check', 'tap'] },
         { batch: '[tap, check, a read]', tool: fast, first: (prompt: string) => [add(prompt), coupon(prompt), read], second: (screen: string) => [pay(screen)], recorded: ['tap', 'check', 'tool', 'tap'] },
         { batch: '[a slow read, tap]', tool: slow, first: (prompt: string) => [read, add(prompt)], second: (screen: string) => [coupon(screen), pay(screen)], recorded: ['tool', 'tap', 'check', 'tap'] },
         { batch: '[tap, a read that throws]', tool: failing, first: (prompt: string) => [add(prompt), read], second: (screen: string) => [coupon(screen), pay(screen)], recorded: ['tap', 'tool', 'check', 'tap'] },

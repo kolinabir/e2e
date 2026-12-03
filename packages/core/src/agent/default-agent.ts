@@ -18,9 +18,9 @@ import { testTitleLine } from './prompts.ts';
 import { grammarTools } from './primitives.ts';
 import { ScreenPresenter } from './screen-update.ts';
 import { compactScreenHistory, compactScreenshotHistory } from './transcript-compaction.ts';
-import { createToolLoopExecutor, type ToolLoopHelpers } from './tool-loop.ts';
+import { createToolLoopExecutor, isAsyncIterable, type ToolLoopHelpers } from './tool-loop.ts';
 import { toolAppliesTo, withToolContext } from './tool.ts';
-import { boundToolOutput, MAX_TOOL_OUTPUT_BYTES, MAX_TOOL_OUTPUT_LINES, toolOutputJson } from './tool-output.ts';
+import { boundToolOutput, toolOutputJson } from './tool-output.ts';
 import type { AgentTool } from '../types.ts';
 
 /**
@@ -243,7 +243,7 @@ export function createProjectTools(
   context: StepExecutorContext,
   tools: Readonly<Record<string, AgentTool>>,
 ): ToolSet {
-  const wrapped = Object.create(null) as Record<string, ToolSet[string]>;
+  const wrapped: Record<string, ToolSet[string]> = {};
   for (const [name, defined] of Object.entries(tools)) {
     // A tool scoped to other platforms is not offered, so the model never
     // learns a verb the surface cannot honor.
@@ -251,17 +251,13 @@ export function createProjectTools(
     // Config resolution admitted only defineTool values with an execute function.
     const tool = defined.tool as Tool;
     const execute = tool.execute!.bind(tool);
-    const toModelOutput = tool.toModelOutput?.bind(tool);
     const mutates = defined.annotations.mutates;
     if (context.step.kind === 'assert' && mutates) continue;
     wrapped[name] = {
       ...tool,
-      ...(toModelOutput === undefined ? {} : {
-        toModelOutput: async (options: Parameters<typeof toModelOutput>[0]) => boundModelOutput(context, await toModelOutput(options)),
-      }),
       execute: async (input: never, executionOptions: ToolExecutionOptions<unknown>) => {
         const result: unknown = await context.budgets.runTool({ name, mutates }, async () =>
-          execute(input, withToolContext(executionOptions, {
+          finalOutput(execute(input, withToolContext(executionOptions, {
             observe: (options) => {
               if (mutates) {
                 throw new AgentError('POLICY_DENIED', 'only read-only tools may request observations; observe in a separate tool call');
@@ -273,20 +269,19 @@ export function createProjectTools(
               if (mutates) throw new AgentError('POLICY_DENIED', 'only read-only tools may read node properties');
               return context.read(target, options);
             },
-          })),
+          }))),
         );
         // Redact before cutting text so the cut cannot retain a secret prefix.
-        const redacted = redactToolResult(context, result);
-        if (typeof redacted === 'string') return boundToolOutput(redacted).text;
+        if (typeof result === 'string') return boundToolOutput(redactToolResult(context, result)).text;
         // A tool that renders its own output for the model keeps it.
-        if (tool.toModelOutput !== undefined) return redacted;
+        if (tool.toModelOutput !== undefined) return redactToolResult(context, result);
         // Anything else reaches the model as JSON, so its JSON is what the
         // limits bound. A cycle is written as a marker in it. The JSON is
         // parsed before it is redacted: what a toJSON hook returned is plain
         // text again, and a secret matched inside the JSON text could split
         // a number or an escape and leave text that no longer parses.
-        const json = toolOutputJson(redacted);
-        if (json === undefined) return redacted;
+        const json = toolOutputJson(result);
+        if (json === undefined) return result;
         const plain = redactToolResult(context, JSON.parse(json) as unknown);
         const bounded = boundToolOutput(JSON.stringify(plain));
         return bounded.truncated ? bounded.text : plain;
@@ -296,61 +291,18 @@ export function createProjectTools(
   return wrapped;
 }
 
-/** What a tool's `toModelOutput` renders for the model. */
-type ModelOutput = Awaited<ReturnType<NonNullable<Tool['toModelOutput']>>>;
-
-/**
- * What a project tool renders for the model itself, redacted and bounded
- * like any other project tool result: text by its length, JSON by the length
- * of its text, which takes the place of JSON past the limits. Files pass as
- * they are.
- */
-function boundModelOutput(context: StepExecutorContext, output: ModelOutput): ModelOutput {
-  const text = (value: string): string => boundToolOutput(redactToolResult(context, value)).text;
-  switch (output.type) {
-    case 'text':
-    case 'error-text':
-      return { ...output, value: text(output.value) };
-    case 'json':
-    case 'error-json': {
-      // oxlint-disable-next-line e2e/no-unchecked-json -- round-trips this process's own JSON text of a value the type already says is JSON, to redact it as plain JSON
-      const plain = redactToolResult(context, JSON.parse(toolOutputJson(output.value) ?? 'null') as typeof output.value);
-      const bounded = boundToolOutput(JSON.stringify(plain));
-      if (!bounded.truncated) return { ...output, value: plain };
-      return { ...output, type: output.type === 'json' ? 'text' : 'error-text', value: bounded.text };
-    }
-    case 'content': {
-      let remainingBytes = MAX_TOOL_OUTPUT_BYTES;
-      let remainingLines = MAX_TOOL_OUTPUT_LINES;
-      let exhausted = false;
-      const parts: (typeof output)['value'][number][] = [];
-      for (const part of output.value) {
-        if (part.type !== 'text') {
-          parts.push(part);
-          continue;
-        }
-        if (exhausted) continue;
-        const redacted = redactToolResult(context, part.text);
-        const bounded = boundToolOutput(redacted, { maxLines: remainingLines, maxBytes: remainingBytes });
-        parts.push({ ...part, text: bounded.text });
-        if (bounded.truncated) {
-          exhausted = true;
-          continue;
-        }
-        remainingBytes -= bounded.totalBytes;
-        remainingLines -= bounded.totalLines;
-        if (remainingBytes <= 256 || remainingLines <= 1) exhausted = true;
-      }
-      return { ...output, value: parts } as ModelOutput;
-    }
-    default:
-      return output;
-  }
+/** A tool's output: what it returned, or the last value it yielded when it streams. */
+async function finalOutput(output: unknown): Promise<unknown> {
+  const awaited: unknown = await output;
+  if (!isAsyncIterable(awaited)) return awaited;
+  let last: unknown;
+  for await (const value of awaited) last = value;
+  return last;
 }
 
 /** Runs each tool under the loop's guard: nothing after the verdict, hard stops end the loop, other failures become text. */
 function guardedTools(helpers: ToolLoopHelpers, tools: ToolSet): ToolSet {
-  const guarded = Object.create(null) as Record<string, ToolSet[string]>;
+  const guarded: Record<string, ToolSet[string]> = {};
   for (const [name, tool] of Object.entries(tools)) {
     const execute = tool.execute!.bind(tool);
     guarded[name] = {

@@ -3,4 +3,4 @@
 "@e2e-dev/core": patch
 ---
 
-Allow `agents.<name>.tools` entries to be synchronous factory functions `({ services }) => defineTool(...)` so agent tools can call configured services with full type inference. Also record a replay cache gap when read-only project tools run (old recordings without a gap replay as recorded until re-recorded), serialize turns in order, bound structured tool outputs, mark project tool outputs as untrusted data in `BASE_RULES` and `ASSERT_RULES`, and harden tool-result and tool-definition redaction for cycles, null-prototype objects, maps, sets, and errors.
+An `agents.<name>.tools` entry can now be a function `({ services }) => defineTool(...)`, so agent tools can call configured services typed from the config's `services`. Steps that call a read-only project tool now replay from cache only up to that call and finish live (re-record older steps to pick this up), and oversized structured tool outputs are trimmed at the same size limit as text.

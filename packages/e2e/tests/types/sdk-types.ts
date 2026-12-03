@@ -82,14 +82,10 @@ import {
   registerProviderKey,
   registerProviderKeys,
   VERDICT_RULES,
-  type AgentToolEntry,
-  type AgentToolFactory,
   type ScreenOutput,
-  type ServiceValue,
-  type ServiceValues,
 } from '../../src/agent/public.ts';
 import { connectEngine, socketTransport, type EngineManifest } from '../../src/engine/index.ts';
-import type { Report, TestFixtures, WorkerFixtures } from '../../src/index.ts';
+import type { AgentToolEntry, AgentToolFactory, Report, ServiceValue, ServiceValues, TestFixtures, WorkerFixtures } from '../../src/index.ts';
 import type { ToolSet } from 'ai';
 import type { LanguageModelV2, LanguageModelV3, LanguageModelV4 } from '@ai-sdk/provider';
 import { chatgpt } from '../../src/oauth/chatgpt.ts';

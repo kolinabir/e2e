@@ -168,7 +168,7 @@ export class ActionDispatcher {
    * `MAX_TYPED_RUN` long: each value typed since the last action that was
    * not a tap or a Tab press, which `joinTyped` judges joined. A value
    * recorded as a gap on its own stays in the run, so the code it is a piece
-   * of is still judged whole. A project tool call ends the run.
+   * of is still judged whole. A mutating project tool ends the run.
    */
   private typedRun: TypedValue[] = [];
 

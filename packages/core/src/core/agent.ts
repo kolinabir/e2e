@@ -17,7 +17,8 @@ import { rejectUnknownKeys } from '../internal/options.ts';
 import { lazily, lazyBuiltInAgent } from '../run/fixtures.ts';
 import { targetIdentity } from '../run/sessions.ts';
 import { WorkerModels } from '../run/worker-models.ts';
-import type { ActOptions, ActResult, Agent, AgentConfig as ProjectAgentConfig, AgentTool, CacheStore } from '../types.ts';
+import type { ActOptions, ActResult, Agent, AgentTool, CacheStore } from '../types.ts';
+import type { AgentConfigEntry } from '../types/agent-config.ts';
 import { sessionInternals } from './internals.ts';
 import type { Session } from './launch.ts';
 import path from 'node:path';
@@ -42,7 +43,7 @@ export * from '../agent/public.ts';
  * tool a `defineTool` value: a program starts no services for a tool factory
  * to read.
  */
-export type AgentConfig = ProjectAgentConfig<Readonly<Record<string, unknown>>, AgentTool>;
+export type AgentConfig = AgentConfigEntry<AgentTool>;
 
 /** Where `act` keeps the flows it recorded, and whether it may write new ones. */
 export interface AgentCacheOptions {

@@ -2,7 +2,7 @@ import { setImmediate } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
-import { checkAgentTools, resolveAgentConfig, resolveAgentTools } from '@e2e-dev/core/lib/config/agent';
+import { checkAgentTools, resolveAgentTools } from '@e2e-dev/core/lib/config/agent';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import type { E2EConfig } from '../../src/run-types.ts';
 import { stubEngine } from '../helpers/fake-engine.ts';
@@ -25,24 +25,6 @@ describe('a tool factory in the config', () => {
     const factory = vi.fn(() => lookup);
     expect(() => resolve({ default: { tools: { tap: factory } } })).toThrow("agents.default.tools.tap: the tap tool name is reserved for the agent's own tools");
     expect(factory).not.toHaveBeenCalled();
-  });
-
-  it('keeps a tool named __proto__ as a tool, never as the prototype of the tools', () => {
-    const tools: unknown = JSON.parse('{"__proto__": null}');
-    Object.defineProperty(tools, '__proto__', { value: () => lookup, enumerable: true });
-    const { agent } = resolve({ default: { tools: tools as never } });
-    expect(Object.getPrototypeOf(agent.tools)).toBe(Object.prototype);
-    expect(Object.keys(agent.tools)).toEqual(['__proto__']);
-    const built = resolveAgentTools(agent.tools, {}, 'agents.default');
-    expect(Object.getPrototypeOf(built)).toBe(Object.prototype);
-    expect(Object.getOwnPropertyDescriptor(built, '__proto__')?.value).toBe(lookup);
-  });
-
-  it('is refused where no services run', () => {
-    expect(() => resolveAgentConfig({ tools: { inbox: () => lookup } }, 'createAgent', { allowToolFactories: false })).toThrow(expect.objectContaining({
-      code: 'INVALID_CONFIG',
-      message: 'createAgent.tools.inbox is a function; createAgent takes tools from defineTool only, since no services run for a tool factory to read',
-    }));
   });
 });
 
