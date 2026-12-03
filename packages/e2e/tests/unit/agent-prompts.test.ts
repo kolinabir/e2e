@@ -88,6 +88,13 @@ describe('buildPrompt', () => {
     expect(JUDGMENT_REQUEST).toContain("The observation's location is the address of the screen: it is evidence only for an instruction about the address or route");
     expect(EXTRACT_REQUEST).toContain("The observation's location is the address of the screen: take a value from it only when the instruction asks about the address or route.");
   });
+
+  it('cuts a long rejected response without splitting an emoji in half', () => {
+    const rawText = `${'a'.repeat(1999)}🙂${'b'.repeat(100)}`;
+    const prompt = buildPrompt({ request: EXTRACT_REQUEST, instruction: 'the total', observation: capture(undefined), repair: { issue: 'not JSON', rawText } });
+    const line = prompt.split('\n').find((entry) => entry.startsWith('previous response: '));
+    expect(line).toBe(`previous response: ${'a'.repeat(1999)}…`);
+  });
 });
 
 describe('judgmentShape', () => {
