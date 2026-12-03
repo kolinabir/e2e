@@ -163,7 +163,7 @@ export async function openWorker<Sessions extends EngineSessions, Extra>(
       ci: config.ci,
       env: options.env,
       notice: (message: string) => notice('app', message),
-      // A session on the dead process fails its next step; the notice says why, with the command's output.
+      // A session on the dead process fails its next step; the notice says why, with recent output when the command sets `log`.
       commandExited: (_targets, cause) => notice('app', cause.message),
     };
 
