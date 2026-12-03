@@ -334,16 +334,6 @@ class LoopRun {
         },
         transformParams: async ({ params }) => ({
           ...params,
-          // A project tool built from the services can name one of them in
-          // its description or schema, and the value may hold a secret.
-          ...(params.tools === undefined ? {} : {
-            tools: params.tools.map((tool) => tool.type !== 'function' ? tool : {
-              ...tool,
-              ...(tool.description === undefined ? {} : { description: redactToolResult(context, tool.description) }),
-              inputSchema: redactToolResult(context, tool.inputSchema),
-              ...(tool.inputExamples === undefined ? {} : { inputExamples: redactToolResult(context, tool.inputExamples) }),
-            }),
-          }),
           prompt: params.prompt.map(message => message.role === 'assistant' ? redactAssistantText(message, executorRedactors.get(context)) : message.role !== 'tool' ? message : {
             ...message,
             content: message.content.map(part => {

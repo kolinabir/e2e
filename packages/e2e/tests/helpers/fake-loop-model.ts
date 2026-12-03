@@ -14,8 +14,6 @@ export interface LoopCall {
   readonly turn: number;
   /** Tool names offered by the loop, sorted. */
   readonly toolNames: readonly string[];
-  /** The tool definitions the request carried, names, descriptions, and schemas, as JSON. */
-  readonly toolDefinitions: string;
   /** Text of the first user message: instruction, params, initial screen. */
   readonly prompt: string;
   /** Images in user messages and tool results, excluding text captions. */
@@ -98,7 +96,6 @@ export function installFakeLoopModel(respond: LoopResponder): ModelInstance {
     const call: LoopCall = {
       turn,
       toolNames: (options.tools ?? []).map((tool) => tool.name).toSorted(),
-      toolDefinitions: JSON.stringify(options.tools ?? []),
       prompt: firstUserText(options.prompt),
       imageParts: countImages(options.prompt),
       lastPrompt: lastUserText(options.prompt),

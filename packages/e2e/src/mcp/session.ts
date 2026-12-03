@@ -317,7 +317,7 @@ export class SessionHost {
     }
     const found = catalogTool(live.catalog, tool);
     if (found === undefined) throw unavailableSessionTool(live.target.name, live.catalog, tool);
-    return live.attempt.agentRuntime.redact(describeToolDetail(tool, found, live.catalog.readOnly.has(tool)));
+    return describeToolDetail(tool, found, live.catalog.readOnly.has(tool));
   }
 
   /** Runs one catalog tool inside the live session's step; what comes back, a result or a failure, passes the attempt's secret ledger. */
@@ -698,7 +698,7 @@ export class SessionHost {
     const actions = entries.filter(([name]) => isAction(name));
     lines.push(
       `Tools (run one with call {tool, args}; tools {tool} shows a tool's arguments):`,
-      ...entries.filter(([name]) => !isAction(name) && name !== 'run_code').map(([name, tool]) => catalogLine(name, tool, live.catalog.readOnly.has(name), live.attempt.agentRuntime.redact)),
+      ...entries.filter(([name]) => !isAction(name) && name !== 'run_code').map(([name, tool]) => catalogLine(name, tool, live.catalog.readOnly.has(name))),
       ...(actions.length === 0 ? [] : [`- Single actions, each on a node id (target) or a point of the latest screenshot (x, y); tools lists what each does: ${actions.map(([name, tool]) => toolSignature(name, tool)).join('; ')}.`]),
     );
     const runCode = live.catalog.tools['run_code'];
@@ -713,7 +713,7 @@ export class SessionHost {
   }
 
   private catalogLines(live: LiveSession): string[] {
-    return Object.entries(live.catalog.tools).map(([name, tool]) => catalogLine(name, tool, live.catalog.readOnly.has(name), live.attempt.agentRuntime.redact));
+    return Object.entries(live.catalog.tools).map(([name, tool]) => catalogLine(name, tool, live.catalog.readOnly.has(name)));
   }
 
   private touch(live: LiveSession): void {
