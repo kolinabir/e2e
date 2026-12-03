@@ -317,7 +317,7 @@ export async function startDeclaredProcesses(
         return processes;
       }
 
-      const start = async (scope: AbortSignal): Promise<AppProcesses> => {
+      const start = async (scope: AbortSignal, exited: () => void): Promise<AppProcesses> => {
         const app = new ManagedProcess(label, command, projectRoot, { readyUrl }, {
           ...hooks,
           ready: (readyLabel, url, durationMs, reused) => {
@@ -330,7 +330,11 @@ export async function startDeclaredProcesses(
 
             hooks.ready?.(readyLabel, url, durationMs, reused);
           },
-          unexpectedExit: (cause) => hooks.commandExited?.(targetNames, cause),
+          unexpectedExit: (cause) => {
+            // The pool lets go first, so an attempt opened on hearing of the exit starts the command afresh.
+            exited();
+            hooks.commandExited?.(targetNames, cause);
+          },
         });
 
         const stop: AppProcesses['stop'] = async (onFailure) => {

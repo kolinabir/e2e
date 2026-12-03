@@ -51,6 +51,8 @@ export interface McpToolSpec<Shape extends z.ZodRawShape = z.ZodRawShape> {
   readonly inputSchema: z.ZodObject<Shape>;
   /** Hint for clients: a tool that changes nothing on the app or disk. */
   readonly readOnly: boolean;
+  /** Hint for clients: a tool that reaches the app and returns what it shows, content no one here controls. */
+  readonly openWorld: boolean;
   /** Runs the tool on validated arguments; a thrown error becomes an error result. */
   call(args: z.infer<z.ZodObject<Shape>>, extra: McpToolCallExtra): Promise<McpToolResult>;
 }

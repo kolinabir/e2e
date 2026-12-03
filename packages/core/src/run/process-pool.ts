@@ -16,13 +16,15 @@ export interface ProcessPool {
    * One hold on the process `key` names, released by the returned `stop`.
    * `start` starts a fresh instance under the signal it is given: the
    * attempt's `signal`, or for a shared process one that aborts once no
-   * attempt waits on the start any more.
+   * attempt waits on the start any more. It calls `exited` when what it
+   * started exits on its own after it was ready, so a shared pool stops
+   * handing out the dead process.
    */
-  acquire(key: string, start: (signal: AbortSignal) => Promise<AppProcesses>, signal: AbortSignal): Promise<AppProcesses>;
+  acquire(key: string, start: (signal: AbortSignal, exited: () => void) => Promise<AppProcesses>, signal: AbortSignal): Promise<AppProcesses>;
 }
 
 /** Every attempt starts its own processes, under its own signal. */
-export const UNSHARED: ProcessPool = { acquire: (_key, start, signal) => start(signal) };
+export const UNSHARED: ProcessPool = { acquire: (_key, start, signal) => start(signal, () => undefined) };
 
 interface SharedEntry<Held extends AppProcesses> {
   users: number;
@@ -47,7 +49,9 @@ interface SharedEntry<Held extends AppProcesses> {
  * leaves what it started behind; the next attempt starts it afresh. Its
  * notices and trace spans still go to the attempt that started it. An
  * attempt that arrives while a process stops starts a fresh one once the
- * stop is done.
+ * stop is done. A process that exits on its own leaves the pool at once:
+ * the attempts holding it keep their hold until they release it, and the
+ * next attempt starts it afresh.
  */
 export class SharedProcesses<Held extends AppProcesses = AppProcesses> implements ProcessPool {
   private readonly entries = new Map<string, SharedEntry<Held>>();
@@ -57,7 +61,7 @@ export class SharedProcesses<Held extends AppProcesses = AppProcesses> implement
   /** Wait on cancellation when the caller still holds dependencies of the process it abandons. */
   constructor(private readonly options: { readonly waitForAbandonedStart?: boolean } = {}) {}
 
-  async acquire(key: string, start: (signal: AbortSignal) => Promise<Held>, signal: AbortSignal): Promise<Held> {
+  async acquire(key: string, start: (signal: AbortSignal, exited: () => void) => Promise<Held>, signal: AbortSignal): Promise<Held> {
     let entry = this.entries.get(key);
     if (entry === undefined) {
       // A stop that failed has still ended its process: the fresh start goes ahead.
@@ -75,7 +79,7 @@ export class SharedProcesses<Held extends AppProcesses = AppProcesses> implement
           }
           created.startedWork = true;
           try {
-            const held = await start(abandon.signal);
+            const held = await start(abandon.signal, () => this.exited(key, created));
             created.settled = true;
             return held;
           } catch (cause) {
@@ -93,7 +97,7 @@ export class SharedProcesses<Held extends AppProcesses = AppProcesses> implement
     const shared = entry;
     shared.users += 1;
     shared.waiting += 1;
-    let abandoned: Promise<void> | undefined;
+    let abandoned: Promise<unknown> | undefined;
     const giveUp = (): void => {
       shared.waiting -= 1;
       if (shared.waiting > 0 || shared.settled) return;
@@ -102,17 +106,10 @@ export class SharedProcesses<Held extends AppProcesses = AppProcesses> implement
       // Nothing was started yet while waiting on an earlier drain: keep the prior drain entry intact.
       if (!shared.startedWork) return;
       // A start that completes despite the abort has nobody left to stop it: it stops here.
-      const cleanup = shared.started.then(
+      abandoned = this.drain(key, shared.started.then(
         (started) => started.stop(() => undefined),
         () => undefined,
-      );
-      const tracked = cleanup.finally(() => {
-        if (this.draining.get(key) === tracked) {
-          this.draining.delete(key);
-        }
-      });
-      abandoned = tracked;
-      this.draining.set(key, tracked);
+      ));
     };
     if (signal.aborted) giveUp();
     else signal.addEventListener('abort', giveUp, { once: true });
@@ -163,16 +160,38 @@ export class SharedProcesses<Held extends AppProcesses = AppProcesses> implement
     this.forget(key, entry);
 
     const stopping = processes.stop(onFailure);
+    this.drain(key, stopping);
+    await stopping;
+  }
 
-    this.draining.set(key, stopping);
+  /**
+   * Takes a process that exited on its own out of the pool, so the next
+   * attempt starts it afresh rather than getting the dead one. Its holders
+   * still release it. What is left of it, such as a child that outlived it,
+   * is stopped now, and the fresh start waits for that.
+   */
+  private exited(key: string, entry: SharedEntry<Held>): void {
+    if (this.entries.get(key) !== entry) return;
+    this.forget(key, entry);
+    // Its exit was reported when it happened; a failure to stop the remains has no attempt to report to.
+    void this.drain(key, entry.started.then((held) => held.stop(() => undefined), () => undefined));
+  }
 
-    try {
-      await stopping;
-    } finally {
-      if (this.draining.get(key) === stopping) {
-        this.draining.delete(key);
-      }
-    }
+  /**
+   * Keeps `work` in `draining` until it settles, together with any drain
+   * already running for `key`: a process that exited can still be draining
+   * when the fresh one that replaced it stops, and the next start waits for
+   * both.
+   */
+  private drain(key: string, work: Promise<unknown>): Promise<unknown> {
+    const prior = this.draining.get(key);
+    const tracked = prior === undefined ? work : Promise.allSettled([prior, work]);
+    this.draining.set(key, tracked);
+    const clear = (): void => {
+      if (this.draining.get(key) === tracked) this.draining.delete(key);
+    };
+    tracked.then(clear, clear);
+    return tracked;
   }
 
   /**

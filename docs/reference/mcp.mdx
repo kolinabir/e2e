@@ -843,6 +843,9 @@ and passes its id to every `tools`, `call`, and `close_session`.
 - Sessions on one app command share its process: the first session starts
   it, and it stops when the last of them closes. A URL declared with port
   `0` gets its own port in each session, and so its own process.
+- When a shared app command exits on its own, the server logs why, with the
+  command's output, and the next session starts the command again. Sessions
+  that were already open stay on the stopped app: close and reopen them.
 - On mobile, each session needs its own simulator or emulator: declare one
   target per device, each naming its `device`, and open each session on its
   own target.
