@@ -5,11 +5,12 @@ import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { checkAgentTools, resolveAgentConfig, resolveAgentTools } from '@e2e-dev/core/lib/config/agent';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import type { E2EConfig } from '../../src/run-types.ts';
+import { stubEngine } from '../helpers/fake-engine.ts';
 
 const lookup = defineTool({ description: 'looks something up', inputSchema: z.object({}), execute: async () => 'found' }, { mutates: false });
 
 function resolve(agents: NonNullable<E2EConfig['agents']>) {
-  return resolveConfig({ targets: [{ name: 'web', platform: 'web' }], agents }, { projectRoot: '/tmp/e2e-tool-factories', env: {} });
+  return resolveConfig({ targets: [{ name: 'web', engine: stubEngine('web') }], agents }, { projectRoot: '/tmp/e2e-tool-factories', env: {} });
 }
 
 describe('a tool factory in the config', () => {

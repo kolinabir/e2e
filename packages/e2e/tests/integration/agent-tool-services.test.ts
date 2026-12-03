@@ -67,7 +67,7 @@ export default defineConfig({
   workers: 1,
   cache: 'off',
   services: { inbox },
-  targets: [{ name: 'fake', platform: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }],
   agents: {
     default: {
       model,
@@ -192,7 +192,6 @@ describe('agent tools built from services', { timeout: 60_000 }, () => {
         services: { inbox: inboxService(events) },
         targets: [{
           name: 'fake',
-          platform: 'fake',
           engine: createFakeEngine().engine,
           app: { url: 'http://127.0.0.1:0', command: { executable: process.execPath, args: ['server.cjs'], env: { PORT: '{port}' }, shutdownTimeout: 2000 } },
         }],
@@ -316,7 +315,7 @@ test('the inbox has a code', async ({ agent }) => {
 
     /** A config on the fake engine with the inbox service and `tools`. */
     const mcpConfig = (events: string[], tools: NonNullable<E2EConfig['agents']>[string]): E2EConfig => ({
-      targets: [{ name: 'fake', platform: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }],
+      targets: [{ name: 'fake', engine: createFakeEngine().engine, app: FAKE_APP }],
       secrets: { key: TOKEN },
       services: { inbox: inboxService(events) },
       agents: { default: tools },
