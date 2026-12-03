@@ -203,15 +203,19 @@ interface FoundParams {
 
 /**
  * The fewest canonical bytes JSON writes for `value` itself, before what it
- * holds: a string's characters and quotes, an object's braces, an array's
- * brackets and the comma between each pair of slots, holes included, which
- * `map` never visits. A value JSON drops (`undefined`, a function) costs
- * nothing, so it still fails as a value JSON cannot hold.
+ * holds: a string's characters and quotes, a secret's whole placeholder, an
+ * object's braces, an array's brackets and the comma between each pair of
+ * slots, holes included, which `map` never visits. A character counts once,
+ * a floor under the UTF-8 bytes the exact check measures. A value JSON drops
+ * (`undefined`, a function) costs nothing, so it still fails as a value JSON
+ * cannot hold.
  */
 function minJsonBytes(value: unknown): number {
   if (value === undefined || typeof value === 'function' || typeof value === 'symbol') return 0;
   if (typeof value === 'string') return value.length + 2;
   if (isUnique(value)) return value.value.length + 2;
+  // `{"kind":"secret","name":"","purpose":""}` is 40 characters.
+  if (isSecret(value)) return value.name.length + value.purpose.length + 40;
   if (typeof value !== 'object' || value === null) return 1;
   return Array.isArray(value) ? 1 + Math.max(1, value.length) : 2;
 }
