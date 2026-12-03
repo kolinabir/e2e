@@ -32,6 +32,7 @@ import {
   type SecretResolver,
 } from '../locator/screen.ts';
 import { engineAppInfo, joinLink, refusesLink } from '../config/app.ts';
+import { resolveAgentTools } from '../config/agent.ts';
 import type { ResolvedAgentConfig, ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import type { App, AppScreenshotOptions, CommandConfig, Expectable, FixtureScope, RecordingOptions, SetupSession, TestFixtures } from '../types.ts';
 import type { StepRecord, StepRecorder } from './steps.ts';
@@ -217,7 +218,7 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
     const selection: AgentSelection = {
       name,
       config: resolved,
-      executor: resolved.executor ?? lazyBuiltInAgent(resolved),
+      executor: resolved.executor ?? lazyBuiltInAgent(resolved, environment.services ?? {}, `agents.${name}`),
       // The built-in agent's assertions go to the judgment tier, so a
       // configured `judge` judges them. Only a custom executor judges its
       // own assertions through `runStep`.
@@ -582,9 +583,14 @@ function fixtureContext(
  * The built-in agent, built from the entry's `system` and `tools`, behind a
  * dynamic import, so the agent's loop loads only if an `agent.act()` step
  * actually runs. Deterministic suites and custom-executor projects never pay
- * for it.
+ * for it. Tool factories are called with `services` when it is built.
  */
-export function lazyBuiltInAgent(config: ResolvedAgentConfig): StepExecutor {
+export function lazyBuiltInAgent(
+  config: ResolvedAgentConfig,
+  services: Readonly<Record<string, unknown>>,
+  /** The config path of the agent in diagnostics: `agents.default`. */
+  label: string,
+): StepExecutor {
   let executor: StepExecutor | undefined;
   return {
     // Cache provenance and model policyVersion record this wrapper, not the
@@ -594,7 +600,7 @@ export function lazyBuiltInAgent(config: ResolvedAgentConfig): StepExecutor {
     async runStep(context) {
       if (executor === undefined) {
         const { createBuiltInAgent } = await import('../agent/default-agent.ts');
-        executor = createBuiltInAgent({ system: config.system, tools: config.tools });
+        executor = createBuiltInAgent({ system: config.system, tools: resolveAgentTools(config.tools, services, label) });
       }
       return executor.runStep(context);
     },

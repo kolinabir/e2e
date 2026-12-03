@@ -414,7 +414,8 @@ export interface ExecutorBudgets {
    * Runs one project tool (a `defineTool` value) under the step's accounting:
    * a mutating tool reserves an action-budget slot before its body runs and
    * may throw `STEP_BUDGET_EXHAUSTED`; mutations are serialized with grammar
-   * actions; every call is recorded as a step event.
+   * actions; every call (mutating or read-only) is recorded as a step event
+   * and leaves a replay cache gap.
    */
   runTool<T>(call: { name: string; mutates: boolean }, body: () => Promise<T>): Promise<T>;
 }

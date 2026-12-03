@@ -6,11 +6,13 @@ import { AgentError } from '../agent/error.ts';
 import { INSTRUCTION_RESERVE, MIN_OBSERVATION_BYTES } from '../agent/observation-budget.ts';
 import { isDefinedTool } from '../agent/tool.ts';
 import { boundedInt, timerMs } from './validate.ts';
-import { ConfigurationError, TestError } from '../internal/errors.ts';
+import { ConfigurationError, errorMessage, TestError } from '../internal/errors.ts';
 import { didYouMean } from '../internal/suggest.ts';
 import type {
   AgentConfig,
   AgentTool,
+  AgentToolEntry,
+  AgentToolFactory,
   ModelInstance,
   ProviderOptions,
   VisionMode,
@@ -60,8 +62,12 @@ export interface ResolvedAgentConfig {
   readonly judge: ResolvedModel | undefined;
   /** The built-in agent's guidance, appended to its execution rules; undefined with a custom executor. */
   readonly system: string | undefined;
-  /** The built-in agent's project tools, validated; empty with a custom executor. */
-  readonly tools: Readonly<Record<string, AgentTool>>;
+  /**
+   * The built-in agent's project tools, validated; empty with a custom
+   * executor. A factory entry is called with the services by
+   * `resolveAgentTools`, which every consumer reads the tools through.
+   */
+  readonly tools: Readonly<Record<string, AgentToolEntry>>;
   readonly maxSteps: number;
   readonly maxModelCalls: number;
   /** Deadline of one judgment-tier call (`assert`, `waitFor`, `extract`), in milliseconds. */
@@ -187,6 +193,8 @@ export function resolveAgentConfig(
   value: AgentConfig | undefined,
   /** The config path of this agent in diagnostics: `agents.default`, `agents.ux`. */
   label = 'agents.default',
+  /** Whether a tool may be a factory; false where no services run for one to read. */
+  { allowToolFactories = true }: { readonly allowToolFactories?: boolean } = {},
 ): ResolvedAgentConfig {
   const agent = checkAgentShape(value, label);
   let executor: StepExecutor | undefined;
@@ -219,7 +227,7 @@ export function resolveAgentConfig(
     model,
     judge: resolveCanonicalModel(agent?.judge, executor?.judge, label, 'judge') ?? model,
     system: resolveSystem(agent?.system, label),
-    tools: resolveTools(agent?.tools, label),
+    tools: resolveTools(agent?.tools, label, allowToolFactories),
     maxSteps,
     maxModelCalls,
     judgmentTimeout,
@@ -314,15 +322,16 @@ function resolveSystem(value: unknown, label: string): string | undefined {
   return value;
 }
 
-const NO_TOOLS: Readonly<Record<string, AgentTool>> = Object.freeze({});
+const NO_TOOLS: Readonly<Record<string, AgentToolEntry>> = Object.freeze({});
 
 /**
  * Validates the built-in agent's project tools: each from `defineTool`, with
- * an execute function, under a name the agent's own tools do not hold. A
- * shadowed name would be a tool the model never sees on one engine and a
- * different one on another.
+ * an execute function, or a factory where factories are allowed, under a name
+ * the agent's own tools do not hold. A shadowed name would be a tool the
+ * model never sees on one engine and a different one on another. A factory's
+ * tool is checked when `resolveAgentTools` calls it.
  */
-function resolveTools(value: unknown, label: string): Readonly<Record<string, AgentTool>> {
+function resolveTools(value: unknown, label: string, allowFactories: boolean): Readonly<Record<string, AgentToolEntry>> {
   if (value === undefined) return NO_TOOLS;
   if (!isPlainObject(value)) {
     throw new ConfigurationError(
@@ -330,14 +339,20 @@ function resolveTools(value: unknown, label: string): Readonly<Record<string, Ag
       `${label}.tools must be an object of tools by name, each from defineTool`,
     );
   }
-  const tools = definedEntries(value);
-  for (const [name, defined] of Object.entries(tools)) {
+  // Collected as entries: `Object.fromEntries` defines each key, so a tool
+  // named `__proto__` stays a tool and never becomes the record's prototype.
+  const tools: [string, AgentToolEntry][] = [];
+  for (const [name, entry] of Object.entries(definedEntries(value))) {
     const key = `${label}.tools.${name}`;
-    if (!isDefinedTool(defined)) {
-      throw new ConfigurationError(
-        'INVALID_CONFIG',
-        `${key} was not created with defineTool; undeclared semantics are not trusted`,
-      );
+    if (isToolFactory(entry)) {
+      if (!allowFactories) {
+        throw new ConfigurationError(
+          'INVALID_CONFIG',
+          `${key} is a function; ${label} takes tools from defineTool only, since no services run for a tool factory to read`,
+        );
+      }
+    } else {
+      checkDefinedTool(entry, key);
     }
     if (GRAMMAR_TOOL_NAMES.has(name)) {
       throw new ConfigurationError('INVALID_CONFIG', `${key}: the ${name} tool name is reserved for the agent's own tools`);
@@ -346,11 +361,93 @@ function resolveTools(value: unknown, label: string): Readonly<Record<string, Ag
     if (harness !== undefined) {
       throw new ConfigurationError('INVALID_CONFIG', `${key}: the ${name} tool name is reserved for the tool the harness adds in ${harness}; rename it`);
     }
-    if (typeof defined.tool.execute !== 'function') {
-      throw new ConfigurationError('INVALID_CONFIG', `${key} has no execute function`);
-    }
+    tools.push([name, entry]);
   }
-  return tools as Readonly<Record<string, AgentTool>>;
+  return Object.fromEntries(tools);
+}
+
+/**
+ * A function in a config's `tools`, taken as a factory: what it returns is
+ * checked when `resolveAgentTools` calls it.
+ */
+function isToolFactory(entry: unknown): entry is AgentToolFactory {
+  return typeof entry === 'function';
+}
+
+/** Throws `INVALID_CONFIG` unless `value` came from `defineTool` with an execute function. */
+function checkDefinedTool(value: unknown, key: string): asserts value is AgentTool {
+  if (!isDefinedTool(value)) {
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `${key} was not created with defineTool; undeclared semantics are not trusted`,
+    );
+  }
+  if (typeof value.tool.execute !== 'function') {
+    throw new ConfigurationError('INVALID_CONFIG', `${key} has no execute function`);
+  }
+}
+
+/** The tools each `(entries, services)` pair built, so a factory runs once per pair, not once per attempt. */
+const builtTools = new WeakMap<object, WeakMap<object, Readonly<Record<string, AgentTool>>>>();
+
+/**
+ * An agent's project tools with each factory called with `services`, the
+ * object tests get. A factory runs synchronously and returns a `defineTool`
+ * value; a throw, a promise, or anything else is `INVALID_CONFIG`. The result
+ * is kept per `entries` and `services` object, so every attempt of a worker
+ * reads one set of tools, and two configs or two service sets never share one.
+ */
+export function resolveAgentTools(
+  entries: Readonly<Record<string, AgentToolEntry>>,
+  services: Readonly<Record<string, unknown>>,
+  /** The config path of the agent in diagnostics: `agents.default`. */
+  label: string,
+): Readonly<Record<string, AgentTool>> {
+  let byServices = builtTools.get(entries);
+  if (byServices === undefined) {
+    byServices = new WeakMap();
+    builtTools.set(entries, byServices);
+  }
+  const built = byServices.get(services);
+  if (built !== undefined) return built;
+
+  const tools = Object.fromEntries(
+    Object.entries(entries).map(([name, entry]) => [name, isToolFactory(entry) ? callToolFactory(entry, services, `${label}.tools.${name}`) : entry]),
+  );
+  byServices.set(services, tools);
+  return tools;
+}
+
+/**
+ * Calls the tool factories of every agent in `agents` with `services`, so a
+ * factory that throws or returns no tool fails once, before any app command
+ * starts, rather than in every test that runs the agent.
+ */
+export function checkAgentTools(
+  agents: ReadonlyMap<string, ResolvedAgentConfig>,
+  services: Readonly<Record<string, unknown>>,
+): void {
+  for (const [name, agent] of agents) resolveAgentTools(agent.tools, services, `agents.${name}`);
+}
+
+/** One factory's tool, checked as config resolution checks a `defineTool` value. */
+function callToolFactory(factory: AgentToolFactory, services: Readonly<Record<string, unknown>>, key: string): AgentTool {
+  let returned: unknown;
+  try {
+    returned = factory({ services });
+  } catch (cause) {
+    throw new ConfigurationError('INVALID_CONFIG', `${key} threw while it built its tool: ${errorMessage(cause)}`, { cause });
+  }
+  if (typeof returned === 'object' && returned !== null && 'then' in returned && typeof returned.then === 'function') {
+    // Nothing awaits the promise, so its rejection would otherwise be unhandled.
+    void Promise.resolve(returned).catch(() => undefined);
+    throw new ConfigurationError(
+      'INVALID_CONFIG',
+      `${key} returned a promise; a tool factory returns its defineTool value synchronously, and the tool's execute function awaits the service`,
+    );
+  }
+  checkDefinedTool(returned, key);
+  return returned;
 }
 
 /**

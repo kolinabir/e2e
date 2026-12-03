@@ -85,9 +85,10 @@ export class TraceRecorder {
   }
 
   /**
-   * Records one mutating project-tool call as a gap. Replay ends here rather
-   * than skipping it: the grammar cannot reproduce the mutation, and a replay
-   * that silently dropped a state change would prove nothing.
+   * Records one project-tool call as a gap. Replay ends here rather than
+   * skipping it: the grammar cannot reproduce a mutation, and a replay that
+   * silently dropped a state change would prove nothing. A read-only tool's
+   * result can steer the actions after it, and replay cannot read it again.
    */
   recordGap(toolName: string): void {
     this.push({ name: 'tool', summary: bound(`tool ${this.redact(toolName)}`, MAX_TRACE_SUMMARY_CHARS) });

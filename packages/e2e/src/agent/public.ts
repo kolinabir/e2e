@@ -4,3 +4,4 @@
  */
 
 export * from '@e2e-dev/core/lib/agent/public';
+export type { AgentToolEntry, AgentToolFactory, ServiceValue, ServiceValues } from '@e2e-dev/core/lib/types';

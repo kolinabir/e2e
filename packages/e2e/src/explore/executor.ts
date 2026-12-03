@@ -142,9 +142,8 @@ type FindingReport = z.output<typeof FINDING_SCHEMA>;
  * model with the finding's number so it is not reported twice.
  */
 export function createFindingTool(state: ExploreState): DefinedTool {
-  // Numbered as the calls arrive, before any await: a model may report two
-  // findings in one turn, and read-only tools run in parallel, so the
-  // finding's own index is not known until its screenshot is saved.
+  // Numbered as the calls arrive, before any await, so each finding gets its
+  // index before its screenshot is saved.
   let reported = 0;
   return defineTool(
     {

@@ -69,3 +69,26 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${String(bytes)} B`;
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
+
+/**
+ * `JSON.stringify` for a tool's output, with each reference back to an object
+ * that contains it written as `"[Circular]"`: a service or tool can return a
+ * cyclic value, which `JSON.stringify` refuses with a `TypeError`. An object
+ * met twice outside a cycle is written both times, as `JSON.stringify` does.
+ */
+export function toolOutputJson(value: unknown, space?: number): string | undefined {
+  const ancestors: unknown[] = [];
+  return JSON.stringify(
+    value,
+    function (this: unknown, _key: string, entry: unknown) {
+      if (typeof entry !== 'object' || entry === null) return entry;
+      // The holder is the object this entry belongs to: whatever was entered
+      // after it has been written out already, so it is no longer an ancestor.
+      while (ancestors.length > 0 && ancestors.at(-1) !== this) ancestors.pop();
+      if (ancestors.includes(entry)) return '[Circular]';
+      ancestors.push(entry);
+      return entry;
+    },
+    space,
+  );
+}

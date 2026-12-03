@@ -22,6 +22,7 @@ import { GRAMMAR_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
 import type { ExecutorObservation } from '@e2e-dev/core/lib/agent/executor';
 import { isFailedResult } from '@e2e-dev/core/lib/agent/loop-guards';
 import { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
+import { toolOutputJson } from '@e2e-dev/core/lib/agent/tool-output';
 import { codedMessage, ConfigurationError, errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { describeIssue } from '@e2e-dev/core/lib/internal/standard-schema';
 import { redactError } from '@e2e-dev/core/lib/run/secrecy';
@@ -322,7 +323,7 @@ export async function resultFromOutput(tool: ToolSet[string], output: unknown, i
     }
   }
   if (typeof output === 'string') return textResult(output);
-  return textResult(output === undefined ? 'Done.' : JSON.stringify(output, null, 2));
+  return textResult(toolOutputJson(output, 2) ?? 'Done.');
 }
 
 function contentFromModelOutput(output: ModelOutput): McpContent[] | undefined {
@@ -332,7 +333,7 @@ function contentFromModelOutput(output: ModelOutput): McpContent[] | undefined {
       return [{ type: 'text', text: output.value }];
     case 'json':
     case 'error-json':
-      return [{ type: 'text', text: JSON.stringify(output.value, null, 2) }];
+      return [{ type: 'text', text: toolOutputJson(output.value, 2) ?? 'null' }];
     case 'content': {
       const parts: McpContent[] = [];
       for (const part of output.value) {

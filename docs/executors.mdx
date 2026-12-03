@@ -238,10 +238,10 @@ When a replay stops partway, the runner calls `runStep` with
 `ctx.replayedPrefix`: the replayed actions and why replay stopped. Continue
 from the current screen without repeating them.
 
-The cache records what a step does through `ctx.actions`. A mutating tool
-call leaves a gap that the executor fills on replay. Entries are keyed by the
-configured agent and its context, not the executor, so changing an agent's
-executor keeps its entries.
+The cache records what a step does through `ctx.actions`. Any `runTool`
+call (mutating or read-only) leaves a gap that the executor fills on replay.
+Entries are keyed by the configured agent and its context, not the executor,
+so changing an agent's executor keeps its entries.
 
 ## Driving the page yourself
 

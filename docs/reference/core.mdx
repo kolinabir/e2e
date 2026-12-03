@@ -259,7 +259,7 @@ const step = await agent.act('Add the item to the cart', { cacheKey: 'add-to-car
 
 | Option | Type | Default |
 | --- | --- | --- |
-| `model`, `judge`, `context`, and the rest | an [`agents` entry](/reference/config#agents) | - |
+| `model`, `judge`, `context`, and the rest | an [`agents` entry](/reference/config#agents) (static `defineTool` tools only; no service tool factories) | - |
 | [`cache`](#cache) | `AgentCacheOptions` | no cache |
 
 <a id="cache" />

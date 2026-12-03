@@ -168,7 +168,7 @@ export class ActionDispatcher {
    * `MAX_TYPED_RUN` long: each value typed since the last action that was
    * not a tap or a Tab press, which `joinTyped` judges joined. A value
    * recorded as a gap on its own stays in the run, so the code it is a piece
-   * of is still judged whole. A mutating project tool ends the run.
+   * of is still judged whole. A project tool call ends the run.
    */
   private typedRun: TypedValue[] = [];
 
@@ -394,27 +394,42 @@ export class ActionDispatcher {
     });
   }
 
-  /** Records project tools through the same budget and operation queue as grammar actions. */
-  runTool<T>(call: { name: string; mutates: boolean }, body: () => Promise<T>): Promise<T> {
-    const run = async (): Promise<T> => {
+  /**
+   * Records project tools through the same budget and operation queue as
+   * grammar actions. Every call, read-only too, records a gap in the trace:
+   * what a tool returned can steer the actions after it (a code a service
+   * read from an inbox), and replay cannot read it again.
+   */
+  async runTool<T>(call: { name: string; mutates: boolean }, body: () => Promise<T>): Promise<T> {
+    const name = `${PROJECT_TOOL_EVENT_PREFIX}${call.name}` as const;
+    const run = (): Promise<T> => instrumentPhase(this.runtime, { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name }, body);
+    if (!call.mutates) {
       this.accounting.checkpoint();
       if (this.accounting.closed) throw new AgentError('CANCELLED', 'the step has ended');
-      if (call.mutates) {
-        this.assertAllowed('tool');
-        this.accounting.reserveAction();
-        await this.before();
-        this.typedRun = [];
-        this.options.trace()?.recordGap(call.name);
-      }
-      const name = `${PROJECT_TOOL_EVENT_PREFIX}${call.name}`;
-      const value = await instrumentPhase(this.runtime, { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name }, body);
-      if (call.mutates) {
-        this.armAfter('tool');
-        await this.notify('tool', (fields) => ({ ...fields, action: `${PROJECT_TOOL_EVENT_PREFIX}${call.name}`, summary: `ran ${call.name}` }));
-      }
+      // Recorded at the call, not through the queue: the built-in agent's
+      // loop starts a turn's calls one after another, so the actions the
+      // model sent before this tool are already recorded, and a read-only
+      // tool called from inside a mutating one never waits on the queue
+      // that one holds. `typedRun` stays intact so a split code typed before
+      // and after a read-only tool still moves the gap back to its first piece.
+      this.options.trace()?.recordGap(call.name);
+      // Outside the queue: a read-only tool may observe or read, which
+      // waits on the queue itself.
+      return run();
+    }
+    return this.queue.run(async () => {
+      this.accounting.checkpoint();
+      if (this.accounting.closed) throw new AgentError('CANCELLED', 'the step has ended');
+      this.assertAllowed('tool');
+      this.accounting.reserveAction();
+      await this.before();
+      this.typedRun = [];
+      this.options.trace()?.recordGap(call.name);
+      const value = await run();
+      this.armAfter('tool');
+      await this.notify('tool', (fields) => ({ ...fields, action: name, summary: `ran ${call.name}` }));
       return value;
-    };
-    return call.mutates ? this.queue.run(run) : run();
+    });
   }
 
   private get session() {

@@ -12,6 +12,7 @@
  */
 
 import { executorRedactors, redactToolResult } from './redaction.ts';
+import { toolOutputJson } from './tool-output.ts';
 import { processSecrets, redactProviderKeys } from '../run/secrecy.ts';
 import type { StepTurn } from '../run/steps.ts';
 import type { AssistantModelMessage, ModelMessage, StepResult, Tool, ToolCallPart, ToolExecutionOptions, ToolSet } from 'ai';
@@ -333,6 +334,16 @@ class LoopRun {
         },
         transformParams: async ({ params }) => ({
           ...params,
+          // A project tool built from the services can name one of them in
+          // its description or schema, and the value may hold a secret.
+          ...(params.tools === undefined ? {} : {
+            tools: params.tools.map((tool) => tool.type !== 'function' ? tool : {
+              ...tool,
+              ...(tool.description === undefined ? {} : { description: redactToolResult(context, tool.description) }),
+              inputSchema: redactToolResult(context, tool.inputSchema),
+              ...(tool.inputExamples === undefined ? {} : { inputExamples: redactToolResult(context, tool.inputExamples) }),
+            }),
+          }),
           prompt: params.prompt.map(message => message.role === 'assistant' ? redactAssistantText(message, executorRedactors.get(context)) : message.role !== 'tool' ? message : {
             ...message,
             content: message.content.map(part => {
@@ -340,9 +351,10 @@ class LoopRun {
               const output = part.output;
               // Run JSON serialization before redaction: dictionaries, class
               // instances and toJSON hooks must expose the text a provider sees.
+              // A cycle is written as a marker rather than failing the turn.
               const serialized = output.type === 'json' || output.type === 'error-json'
                 // oxlint-disable-next-line e2e/no-unchecked-json -- round-trips this process's own JSON.stringify of an SDK JSON payload to honor toJSON before redacting
-                ? { ...output, value: JSON.parse(JSON.stringify(output.value)) as typeof output.value }
+                ? { ...output, value: JSON.parse(toolOutputJson(output.value) ?? 'null') as typeof output.value }
                 : output;
               return { ...part, output: redactToolResult(context, serialized) };
             }),
@@ -467,7 +479,7 @@ class LoopRun {
    * happen to interleave.
    */
   private inTurnOrder(tools: ToolSet): ToolSet {
-    const recorded: Record<string, ToolSet[string]> = {};
+    const recorded = Object.create(null) as Record<string, ToolSet[string]>;
     for (const [name, tool] of Object.entries(tools)) {
       if (tool.execute === undefined) {
         recorded[name] = tool;
@@ -476,20 +488,44 @@ class LoopRun {
       recorded[name] = {
         ...tool,
         execute: (input: never, options: ToolExecutionOptions<unknown>) => {
-          if (this.callsBefore(options.toolCallId).some((call) => call.toolName === 'complete_step')) {
+          const before = this.callsBefore(options.toolCallId);
+          if (before.some((call) => call.toolName === 'complete_step')) {
             return Promise.resolve(`${name} did not run: complete_step came before it in this turn, and nothing after a verdict runs.`);
           }
-          let result: unknown;
-          try {
-            // Read per call: a handler replaced after the tools were built is the one that runs.
-            result = tool.execute!(input, options);
-          } catch (error) {
-            this.ranCalls.set(options.toolCallId, Promise.resolve('failed'));
-            throw error;
-          }
-          const tracked = trackOutcome(name, result);
-          this.ranCalls.set(options.toolCallId, tracked.problem);
-          return tracked.result;
+          // The SDK starts a turn's calls together, in the model's order.
+          // Each call waits for the ones before it, so a read-only tool reads
+          // the screen the actions before it left and its trace gap lands
+          // after them. A call the SDK refused never starts, so it is not
+          // waited on. This call is known before it waits, so the calls
+          // after it and a verdict wait for it.
+          const earlier = before.flatMap((call) => this.ranCalls.get(call.toolCallId) ?? []);
+          let settle: (problem: string | undefined) => void = () => {};
+          this.ranCalls.set(options.toolCallId, new Promise((resolve) => {
+            settle = resolve;
+          }));
+          const run = (): unknown => {
+            let result: unknown;
+            try {
+              // Read per call: a handler replaced after the tools were built is the one that runs.
+              result = tool.execute!(input, options);
+            } catch (error) {
+              settle('failed');
+              throw error;
+            }
+            const tracked = trackOutcome(name, result);
+            void tracked.problem.then(settle);
+            return tracked.result;
+          };
+          if (earlier.length === 0) return run();
+          return Promise.all(earlier).then(async () => {
+            const result = run();
+            if (!isAsyncIterable(result)) return await result;
+            // A waiting call's result is a promise, so an iterable result is
+            // read to its end here, and its last value is the output.
+            let last: unknown;
+            for await (const value of result) last = value;
+            return last;
+          });
         },
       } as ToolSet[string];
     }

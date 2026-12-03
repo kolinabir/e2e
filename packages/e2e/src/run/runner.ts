@@ -66,7 +66,7 @@ import { copyServiceValues, NO_SERVICES, startServices, type RunServices } from 
 import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import type { RecordingMode } from '@e2e-dev/core/lib/types';
 import type { BuiltinReporter, E2EConfig, Reporter } from '../run-types.ts';
-import { modelLabel } from '@e2e-dev/core/lib/config/agent';
+import { checkAgentTools, modelLabel } from '@e2e-dev/core/lib/config/agent';
 import { boundedInt, describeValue, positiveInt, timerMs } from '@e2e-dev/core/lib/config/validate';
 import { detectVcs, type VcsInfo } from '../internal/vcs.ts';
 import type { EnginePrepareResult } from '@e2e-dev/core/lib/engine/index';
@@ -1194,9 +1194,15 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       return;
     }
 
-    processes = hasWork
-      ? await startDeclaredProcesses(targets, config.projectRoot, processHooks, interrupted, debug, { services: copyServiceValues(services.wire, services.call) })
-      : undefined;
+    if (hasWork) {
+      const serviceValues = copyServiceValues(services.wire, services.call);
+      // A tool factory that throws or returns no tool fails the run here,
+      // once, before any app command starts, rather than in every test. The
+      // in-memory tests' agents take the place of the config's by name, as
+      // `explore` replaces the one it explores as, so no factory runs twice.
+      checkAgentTools(new Map([...config.agents, ...(options.tests?.agents ?? [])]), serviceValues);
+      processes = await startDeclaredProcesses(targets, config.projectRoot, processHooks, interrupted, debug, { services: serviceValues });
+    }
 
     // A run cancelled while the app was starting runs no test: the interrupt
     // alone decides the outcome.

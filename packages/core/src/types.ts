@@ -2003,6 +2003,26 @@ export interface AgentTool {
   readonly annotations: { readonly mutates: boolean; readonly platforms?: readonly string[] };
 }
 
+/**
+ * A function that returns a project tool from the values of the configured
+ * services, for a tool that calls a service. It is called with the `services`
+ * object tests get: once in the runner after services start to validate it,
+ * once per worker in `e2e run` and `e2e explore`, once per session in
+ * `e2e mcp`, and once per host in `openHost`. It must return a `defineTool`
+ * value synchronously.
+ *
+ * TypeScript compares the parameters of a function type one way, so a
+ * config from `defineConfig`, whose factory reads its own services, wouldn't
+ * be an `E2EConfig`. It compares a method's parameters both ways, so the
+ * function is declared as a method and read back by name.
+ */
+export type AgentToolFactory<Services = Readonly<Record<string, unknown>>> = {
+  tool(context: { readonly services: Services }): AgentTool;
+}['tool'];
+
+/** One entry of an agent's `tools`: a `defineTool` value, or a factory that returns one from the services. */
+export type AgentToolEntry<Services = Readonly<Record<string, unknown>>> = AgentTool | AgentToolFactory<Services>;
+
 /** The options every agent takes, whichever brain runs its `act` steps. */
 export interface AgentOptions {
   /** An AI SDK model instance; no implicit default. */
@@ -2045,9 +2065,11 @@ export interface AgentOptions {
 /**
  * One entry of `agents`: the built-in agent with its options, or a custom
  * brain under `executor`. Each entry starts from the built-in defaults; no
- * agent inherits another's values, `default`'s included.
+ * agent inherits another's values, `default`'s included. `Services` is the
+ * type of `services` passed to a tool factory, and `Tool` the type of one
+ * `tools` entry.
  */
-export type AgentConfig = AgentOptions &
+export type AgentConfig<Services = Readonly<Record<string, unknown>>, Tool = AgentToolEntry<Services>> = AgentOptions &
   (
     | {
         executor?: never;
@@ -2059,8 +2081,12 @@ export type AgentConfig = AgentOptions &
          * verdict.
          */
         system?: string;
-        /** Project tools from `defineTool`, offered beside the built-in toolset. An `undefined` entry is the tool left out. */
-        tools?: Readonly<Record<string, AgentTool | undefined>>;
+        /**
+         * Project tools, offered beside the built-in toolset: each from
+         * `defineTool`, or a factory that returns one from the services. An
+         * `undefined` entry is the tool left out.
+         */
+        tools?: Readonly<Record<string, Tool | undefined>>;
       }
     | {
         /**
@@ -2079,7 +2105,7 @@ export type AgentConfig = AgentOptions &
  * secrets, budgets, and output. The test runner and `@e2e-dev/core` both resolve
  * it; `E2EConfig` adds the runner's reporters, test filters, and services.
  * `Services` is the type of `services` passed to a target's
- * `app.command.env` function.
+ * `app.command.env` function and to an agent's tool factories.
  */
 export interface ProjectConfig<Services = Readonly<Record<string, unknown>>> {
   /** Stable project id, 1 through 256 characters; defaults to the root `package.json` name. */
@@ -2156,7 +2182,7 @@ export interface ProjectConfig<Services = Readonly<Record<string, unknown>>> {
    * construct their own, exactly like model instances. An `undefined` entry
    * is the agent left out.
    */
-  agents?: Readonly<Record<string, AgentConfig | undefined>>;
+  agents?: Readonly<Record<string, AgentConfig<Services> | undefined>>;
   /**
    * The adaptive replay cache. Opt-out: unset means
    * `read-write`, and `'off'` disables it, as does the `--no-cache` flag,

@@ -166,6 +166,33 @@ each test a unique ID and keep each test's data apart by that ID. In the test
 above, `createInbox()` returns an inbox with a unique address, and the test
 reads only the emails sent to it.
 
+## Use a service in agent tools
+
+To let an agent call a service during `agent.act`, add a synchronous factory
+entry to `agents.<name>.tools` in `defineConfig`:
+
+```ts title="e2e.config.ts fragment"
+agents: {
+  default: {
+    model,
+    tools: {
+      readInbox: ({ services }) =>
+        defineTool(
+          tool({
+            description: 'Read emails sent to an address',
+            inputSchema: z.object({ address: z.string() }),
+            execute: async ({ address }) => services.email.received(address),
+          }),
+          { mutates: false },
+        ),
+    },
+  },
+},
+```
+
+See [Use a service from a tool](/tools#use-a-service-from-a-tool) for
+separate-file typing, lifecycle rules, and replay behavior.
+
 ## What a service can yield
 
 Yield a plain object of any shape. The data inside is copied with

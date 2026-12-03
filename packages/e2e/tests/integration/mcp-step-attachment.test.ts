@@ -751,6 +751,48 @@ export default {
     expect(await held.exited).toBe(0);
   });
 
+  it("builds a tool factory from the config's services in a session and in an attachment, and the tool calls them in the run's process", async () => {
+    const config = `import { appendFileSync } from 'node:fs';
+${CONFIG.replace('export default {', `const inbox = {
+  async *start() {
+    yield {
+      latest: (to: string) => {
+        appendFileSync('events.log', 'latest ' + to + '\\n');
+
+        return 'code for ' + to;
+      },
+    };
+  },
+};
+
+export default {
+  services: { inbox },`).replace('      tools: {', `      tools: {
+        inbox_code: ({ services }) => defineTool({
+          description: 'Reads the newest code the inbox received.',
+          inputSchema: z.object({ to: z.string() }),
+          execute: async ({ to }) => services.inbox.latest(to),
+        }, { mutates: false }),`)}`;
+
+    const dir = project(`await screen.pause(); ${STEP}`, config);
+    const { client } = await mcp(dir);
+    const normal = await openSession(client);
+
+    expect(await toolNames(client, normal.session)).toContain('inbox_code');
+    expect((await invoke(client, 'tools', { session: normal.session, tool: 'inbox_code' })).text).toContain('Reads the newest code the inbox received.');
+    expect(await invoke(client, 'call', { session: normal.session, tool: 'inbox_code', args: { to: 'ada' } })).toEqual({ text: 'code for ada', isError: false });
+    expect((await invoke(client, 'close_session', { session: normal.session })).isError).toBe(false);
+
+    const held = await pause(dir);
+    const attached = await openSession(client, { attach: held.id });
+
+    expect(await toolNames(client, attached.session)).toContain('inbox_code');
+    expect(await invoke(client, 'call', { tool: 'inbox_code', args: { to: 'grace' } })).toEqual({ text: 'code for grace', isError: false });
+    expect(readFileSync(path.join(dir, 'events.log'), 'utf8')).toBe('latest ada\nlatest grace\n');
+
+    expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
+    expect(await held.exited).toBe(0);
+  });
+
   it('fills configured secrets only into authorized fields and redacts their values', async () => {
     const dir = project('await screen.pause();');
     const held = await pause(dir);

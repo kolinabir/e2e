@@ -17,13 +17,13 @@ import { rejectUnknownKeys } from '../internal/options.ts';
 import { lazily, lazyBuiltInAgent } from '../run/fixtures.ts';
 import { targetIdentity } from '../run/sessions.ts';
 import { WorkerModels } from '../run/worker-models.ts';
-import type { ActOptions, ActResult, Agent, AgentConfig, CacheStore } from '../types.ts';
+import type { ActOptions, ActResult, Agent, AgentConfig as ProjectAgentConfig, AgentTool, CacheStore } from '../types.ts';
 import { sessionInternals } from './internals.ts';
 import type { Session } from './launch.ts';
 import path from 'node:path';
 
 export type {
-  ActionEvent, ActionHook, ActionName, ActOptions, ActResult, Agent, AgentConfig, AgentErrorCode, AgentTool, AssertOptions,
+  ActionEvent, ActionHook, ActionName, ActOptions, ActResult, Agent, AgentErrorCode, AgentTool, AssertOptions,
   BeforeActionEvent, BeforeActionHook, CacheReadResult, CacheStore, ExtractOptions, ModelInstance, ProviderOptions, VisionMode,
   WaitForOptions,
 } from '../types.ts';
@@ -36,6 +36,13 @@ export type {
 export type { StepCacheInfo } from '../run/steps.ts';
 // The project tools and executor seam an agent is built from, as `e2e/agent` has them.
 export * from '../agent/public.ts';
+
+/**
+ * One agent's options as an `agents` entry of a config takes them, with each
+ * tool a `defineTool` value: a program starts no services for a tool factory
+ * to read.
+ */
+export type AgentConfig = ProjectAgentConfig<Readonly<Record<string, unknown>>, AgentTool>;
 
 /** Where `act` keeps the flows it recorded, and whether it may write new ones. */
 export interface AgentCacheOptions {
@@ -115,7 +122,7 @@ export function createAgent(session: Session, options: CreateAgentOptions): Cach
   const internals = sessionInternals(session, 'createAgent');
   if (typeof options !== 'object' || options === null) throw new TestError('INVALID_ARGUMENT', 'createAgent options must be an object with a model');
   const { cache, ...entry } = options;
-  const resolved = resolveAgentConfig(entry as AgentConfig, 'createAgent');
+  const resolved = resolveAgentConfig(entry as AgentConfig, 'createAgent', { allowToolFactories: false });
   const { config, attempt, target } = internals;
   const cacheConfig = cache === undefined ? undefined : resolveAgentCache(cache, config.projectRoot);
   // A missing model fails the first call that needs one, as `MODEL_UNAVAILABLE`, never the construction.
@@ -123,7 +130,7 @@ export function createAgent(session: Session, options: CreateAgentOptions): Cach
   const selection: AgentSelection = {
     name: AGENT_NAME,
     config: resolved,
-    executor: resolved.executor ?? lazyBuiltInAgent(resolved),
+    executor: resolved.executor ?? lazyBuiltInAgent(resolved, {}, 'createAgent'),
     customExecutor: resolved.executor !== undefined,
     judge: lazily(() => models.judge(resolved, AGENT_NAME, attempt.agentRuntime.attempt)),
     agentContext: resolved.context,

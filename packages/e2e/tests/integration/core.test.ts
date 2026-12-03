@@ -4,7 +4,8 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
-import { createAgent } from '@e2e-dev/core/agent';
+import { createAgent, defineTool, getToolContext } from '@e2e-dev/core/agent';
+import { z } from 'zod';
 import { launch, SessionState, type Host, type Session } from '@e2e-dev/core';
 import { defineEngine, ENGINE_SPI_VERSION } from '@e2e-dev/core/engine';
 import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
@@ -12,6 +13,7 @@ import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 
 const PROJECTS = path.join(import.meta.dirname, '..', 'tmp-projects');
@@ -441,6 +443,94 @@ describe('e2e/core', { timeout: 60_000 }, () => {
   });
 
   describe('createAgent', () => {
+    it('refuses a tool factory, since a program starts no services for one to read', async () => {
+      const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
+      const session = await opened.newSession();
+      const lookup = defineTool({ inputSchema: z.object({}), execute: async () => 'found' }, { mutates: false });
+      expect(() => createAgent(session, { tools: { lookup: () => lookup } } as never)).toThrow(expect.objectContaining({
+        code: 'INVALID_CONFIG',
+        message: 'createAgent.tools.lookup is a function; createAgent takes tools from defineTool only, since no services run for a tool factory to read',
+      }));
+      createAgent(session, { tools: { lookup } });
+      await session.close();
+    });
+
+    it('records a read-only project tool as a gap after the tap its turn made first, and hands the step back there on replay', async () => {
+      const cacheDir = path.join(dir, 'cache');
+      const readCart = defineTool({
+        inputSchema: z.object({}),
+        execute: async (_input, options) => ((await getToolContext(options).observe()).text.includes('Pay now') ? 'the cart is open' : 'the cart is closed'),
+      }, { mutates: false });
+      const model = installFakeLoopModel((call) => {
+        const replayed = call.prompt.includes('Cached replay already performed');
+        const screen = [call.prompt, ...call.toolResults].join('\n');
+        if (!replayed && call.toolResults.length === 0) {
+          return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Add to cart"/) } }, { toolName: 'read_cart', input: {} }];
+        }
+        if (call.toolResults.length === (replayed ? 0 : 2)) {
+          return [
+            { toolName: 'check', input: { target: nodeIdFor(screen, /checkbox "Apply coupon SAVE10"/), checked: true } },
+            { toolName: 'tap', input: { target: nodeIdFor(screen, /button "Pay now"/) } },
+          ];
+        }
+        return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'paid' } }];
+      });
+      const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
+      const results = [];
+      for (const round of [1, 2]) {
+        const session = await opened.newSession();
+        await session.app.open('/');
+        const agent = createAgent(session, { model, tools: { read_cart: readCart }, cache: { dir: cacheDir } });
+        results.push(await agent.act('checkout with the coupon', { cacheKey: 'checkout' }));
+        await session.screen.getByRole('status', 'Paid').waitFor();
+        await session.close();
+        if (round === 1) {
+          const entry = readdirSync(cacheDir, { recursive: true }).find((file) => String(file).endsWith('.json'));
+          const { payload } = JSON.parse(readFileSync(path.join(cacheDir, String(entry)), 'utf8')) as { payload: { actions: { name: string; summary: string }[] } };
+          expect(payload.actions.map((action) => action.name)).toEqual(['tap', 'tool', 'check', 'tap']);
+          expect(payload.actions[1]?.summary).toBe('tool read_cart');
+        }
+      }
+      // The tool's observe ran after the tap that came before it in the turn.
+      expect(loopCalls[1]?.toolResults[1]).toBe('the cart is open');
+      expect(results.map((result) => result.cache)).toMatchObject([{ mode: 'missed' }, { reason: 'gap', replayedActions: 1, totalActions: 4 }]);
+      expect(loopCalls[3]?.prompt).toContain('Replay stopped (gap) after 1 of 4 recorded actions.');
+    });
+
+    describe('records the gap of a read-only project tool where the model put the call in its turn', () => {
+      const fast = defineTool({ inputSchema: z.object({}), execute: async () => 'read' }, { mutates: false });
+      const slow = defineTool({ inputSchema: z.object({}), execute: async () => { await new Promise((resolve) => setTimeout(resolve, 200)); return 'read'; } }, { mutates: false });
+      const failing = defineTool({ inputSchema: z.object({}), execute: async () => { throw new Error('the inbox is down'); } }, { mutates: false });
+      const add = (prompt: string) => ({ toolName: 'tap', input: { target: nodeIdFor(prompt, /button "Add to cart"/) } });
+      const coupon = (screen: string) => ({ toolName: 'check', input: { target: nodeIdFor(screen, /checkbox "Apply coupon SAVE10"/), checked: true } });
+      const pay = (screen: string) => ({ toolName: 'tap', input: { target: nodeIdFor(screen, /button "Pay now"/) } });
+      const read = { toolName: 'read', input: {} };
+
+      it.each([
+        { batch: '[tap, a fast read]', tool: fast, first: (prompt: string) => [add(prompt), read], second: (screen: string) => [coupon(screen), pay(screen)], recorded: ['tap', 'tool', 'check', 'tap'] },
+        { batch: '[tap, check, a read]', tool: fast, first: (prompt: string) => [add(prompt), coupon(prompt), read], second: (screen: string) => [pay(screen)], recorded: ['tap', 'check', 'tool', 'tap'] },
+        { batch: '[a slow read, tap]', tool: slow, first: (prompt: string) => [read, add(prompt)], second: (screen: string) => [coupon(screen), pay(screen)], recorded: ['tool', 'tap', 'check', 'tap'] },
+        { batch: '[tap, a read that throws]', tool: failing, first: (prompt: string) => [add(prompt), read], second: (screen: string) => [coupon(screen), pay(screen)], recorded: ['tap', 'tool', 'check', 'tap'] },
+      ])('$batch', async ({ tool, first, second, recorded }) => {
+        const cacheDir = path.join(dir, 'cache');
+        const model = installFakeLoopModel((call) => {
+          if (call.toolResults.length === 0) return first(call.prompt);
+          if (loopCalls.length === 2) return second([call.prompt, ...call.toolResults].join('\n'));
+          return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'paid' } }];
+        });
+        const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
+        const session = await opened.newSession();
+        await session.app.open('/');
+        await createAgent(session, { model, tools: { read: tool }, cache: { dir: cacheDir } }).act('checkout with the coupon', { cacheKey: 'checkout' });
+        await session.screen.getByRole('status', 'Paid').waitFor();
+        await session.close();
+
+        const entry = readdirSync(cacheDir, { recursive: true }).find((file) => String(file).endsWith('.json'));
+        const { payload } = JSON.parse(readFileSync(path.join(cacheDir, String(entry)), 'utf8')) as { payload: { actions: { name: string }[] } };
+        expect(payload.actions.map((action) => action.name)).toEqual(recorded);
+      });
+    });
+
     it('records a flow under its cacheKey and replays it with no model', async () => {
       const brain = scripted();
       const cacheDir = path.join(dir, 'cache');

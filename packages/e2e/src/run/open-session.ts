@@ -10,8 +10,10 @@ import { allocateTargetPorts } from './app-ports.ts';
 import { processSecrets, registerProviderKeys, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { warnOfNodeDebug } from './node-debug.ts';
 import { selectTarget } from './select-target.ts';
-import { openStandaloneHost } from './standalone-kinds.ts';
+import { openStandaloneHost, type HostedReport } from './standalone-kinds.ts';
+import type { StandaloneHost } from '@e2e-dev/core/lib/run/standalone';
 import { copyServiceValues, startServices } from './services.ts';
+import { checkAgentTools } from '@e2e-dev/core/lib/config/agent';
 import type { StepProgress, StepRecord } from '@e2e-dev/core/lib/run/steps';
 import { reserveHostedRun } from './public-ownership.ts';
 import { redactOpening } from '@e2e-dev/core/lib/run/redact-opening';
@@ -100,15 +102,24 @@ async function openHostWorker<Fixtures extends object>(options: OpenHostOptions)
       stopFailed: (cause) => notice(`cleanup after a failed start: ${errorMessage(cause)}`),
     }, config);
 
-    const host = await openStandaloneHost({
-      config, target, headed: options.headed ?? false, env, signal,
-      services: copyServiceValues(services.wire, services.call),
-      ...(options.onNotice === undefined ? {} : { notice: options.onNotice }),
-    }).catch(async (cause: unknown) => {
+    const serviceValues = copyServiceValues(services.wire, services.call);
+
+    let host: StandaloneHost<HostedReport>;
+
+    try {
+      // A tool factory that throws or returns no tool fails here, before the app command starts.
+      checkAgentTools(config.agents, serviceValues);
+
+      host = await openStandaloneHost({
+        config, target, headed: options.headed ?? false, env, signal,
+        services: serviceValues,
+        ...(options.onNotice === undefined ? {} : { notice: options.onNotice }),
+      });
+    } catch (cause) {
       await services.stop((failure) => notice(`cleanup after a failed start: ${errorMessage(failure)}`));
 
       throw cause;
-    });
+    }
 
     const closeHost = async (): Promise<readonly SerializedError[]> => {
       try {

@@ -18,7 +18,8 @@ import { openInteractiveStep, type InteractiveStep } from '../agent/interactive-
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import type { ResolvedConfig, ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import { launchesPinnedApp } from '@e2e-dev/core/lib/config/targets';
-import { classifyError, ConfigurationError, errorMessage, InfrastructureError, serializeError, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
+import { classifyError, ConfigurationError, errorMessage, InfrastructureError, serializeError, withHint, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
+import { checkAgentTools, resolveAgentTools } from '@e2e-dev/core/lib/config/agent';
 import { NEVER_ABORTS, abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
 import { allocateTargetPorts } from '../run/app-ports.ts';
@@ -316,7 +317,7 @@ export class SessionHost {
     }
     const found = catalogTool(live.catalog, tool);
     if (found === undefined) throw unavailableSessionTool(live.target.name, live.catalog, tool);
-    return describeToolDetail(tool, found, live.catalog.readOnly.has(tool));
+    return live.attempt.agentRuntime.redact(describeToolDetail(tool, found, live.catalog.readOnly.has(tool)));
   }
 
   /** Runs one catalog tool inside the live session's step; what comes back, a result or a failure, passes the attempt's secret ledger. */
@@ -469,19 +470,34 @@ export class SessionHost {
       // running keeps the services that the first session started, even when
       // the edit removes every service: this session may share an app
       // process with a session that uses them.
+      let reusedServices = 'file' in source;
       if ('file' in source) {
         // The `force` signal never aborts. The server handles one Ctrl+C or
         // SIGTERM and stops every session. A second signal ends the process,
         // so there's no later signal to pass on.
         services = await this.services.acquire(
           source.file,
-          (scope) =>
-            startServices(config.services, scope, NEVER_ABORTS, {
+          (scope) => {
+            reusedServices = false;
+            return startServices(config.services, scope, NEVER_ABORTS, {
               starting: () => undefined,
               ready: (name, durationMs) => this.log('info', `service "${name}" started in ${durationMs} ms`),
               stopFailed: (cause) => this.log('warning', `cleanup after a failed start: ${errorMessage(cause)}`),
-            }, config),
+            }, config);
+          },
           abort.signal,
+        );
+      }
+      const serviceValues = copyServiceValues(services.wire, services.call);
+      // A tool factory that throws or returns no tool fails the open here, before the app command starts.
+      try {
+        checkAgentTools(config.agents, serviceValues);
+      } catch (cause) {
+        if (!reusedServices) throw cause;
+        throw new ConfigurationError(
+          'INVALID_CONFIG',
+          withHint(errorMessage(cause), 'the tool factories read the services an earlier session started from this config file; after editing the services, close every open session so the next one starts them afresh'),
+          { cause },
         );
       }
 
@@ -496,7 +512,7 @@ export class SessionHost {
         signal: abort.signal,
         timeoutMs: ttlMs + CLOSE_GRACE_MS,
         processes: this.apps,
-        services: copyServiceValues(services.wire, services.call),
+        services: serviceValues,
         notice: (scope, message) => this.log('info', `${scope}: ${message}`),
         ...(test === undefined ? {} : { test, agent: test.pair.agent }),
       });
@@ -522,7 +538,7 @@ export class SessionHost {
         context: step.context,
         screen,
         session: attempt.session,
-        tools: config.agent.tools,
+        tools: resolveAgentTools(config.agent.tools, serviceValues, `agents.${config.agentNames[0]}`),
         redaction: { redact: attempt.agentRuntime.redact, redactCut: attempt.agentRuntime.redactCut },
         projectRoot: config.projectRoot,
         attemptDir: attempt.artifactsDir,
@@ -694,7 +710,7 @@ export class SessionHost {
     const actions = entries.filter(([name]) => isAction(name));
     lines.push(
       `Tools (run one with call {tool, args}; tools {tool} shows a tool's arguments):`,
-      ...entries.filter(([name]) => !isAction(name) && name !== 'run_code').map(([name, tool]) => catalogLine(name, tool, live.catalog.readOnly.has(name))),
+      ...entries.filter(([name]) => !isAction(name) && name !== 'run_code').map(([name, tool]) => catalogLine(name, tool, live.catalog.readOnly.has(name), live.attempt.agentRuntime.redact)),
       ...(actions.length === 0 ? [] : [`- Single actions, each on a node id (target) or a point of the latest screenshot (x, y); tools lists what each does: ${actions.map(([name, tool]) => toolSignature(name, tool)).join('; ')}.`]),
     );
     const runCode = live.catalog.tools['run_code'];
@@ -709,7 +725,7 @@ export class SessionHost {
   }
 
   private catalogLines(live: LiveSession): string[] {
-    return Object.entries(live.catalog.tools).map(([name, tool]) => catalogLine(name, tool, live.catalog.readOnly.has(name)));
+    return Object.entries(live.catalog.tools).map(([name, tool]) => catalogLine(name, tool, live.catalog.readOnly.has(name), live.attempt.agentRuntime.redact));
   }
 
   private touch(live: LiveSession): void {

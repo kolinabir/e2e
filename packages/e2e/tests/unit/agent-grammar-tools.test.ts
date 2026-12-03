@@ -17,6 +17,8 @@ import { createGrammarTools, createVerdictTool, grammarTools } from '@e2e-dev/co
 import { createBuiltInAgent, createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
 import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
+import { executorRedactors } from '@e2e-dev/core/lib/agent/redaction';
+import type { Tool } from 'ai';
 import { fakeExecutorContext } from '../helpers/fake-executor-context.ts';
 import { installFakeLoopModel, loopCalls } from '../helpers/fake-loop-model.ts';
 
@@ -32,6 +34,9 @@ it('does not repeat a static assertion opening to request pixels it cannot use',
   })).resolves.toMatchObject({ status: 'passed' });
   expect(observe).toHaveBeenCalledExactlyOnceWith({ pixels: false });
 });
+
+/** What a tool's `toModelOutput` renders for the model. */
+type ModelOutput = Awaited<ReturnType<NonNullable<Tool['toModelOutput']>>>;
 
 /** An input each tool accepts; a tool added to the grammar without one fails the vocabulary check. */
 const ACCEPTED: Readonly<Record<string, Record<string, unknown>>> = {
@@ -536,5 +541,115 @@ describe('the loop guard waits longer on the built-in observe only', () => {
     await expect(executor.runStep({ ...context, model })).resolves.toMatchObject({ status: 'failed' });
     expect(observed()).toBe(5);
     expect(writes).toHaveLength(5);
+  });
+});
+
+describe('a project tool that returns structured output', () => {
+  /** The tool's wrapped form in a step whose redactor replaces each of `secrets`. */
+  const wrap = (output: unknown, options: { secrets?: readonly string[]; toModelOutput?: () => ModelOutput } = {}) => {
+    const { context } = fakeExecutorContext();
+    executorRedactors.set(context, (text) => (options.secrets ?? []).reduce((redacted, secret) => redacted.replaceAll(secret, '<secret:key>'), text));
+    const { toModelOutput } = options;
+    const tool = defineTool({ inputSchema: z.object({}), execute: async () => output, ...(toModelOutput === undefined ? {} : { toModelOutput }) }, { mutates: false });
+    return createProjectTools(context, { read: tool })['read']!;
+  };
+  const run = (output: unknown, options: { secrets?: readonly string[]; toModelOutput?: () => ModelOutput } = {}) =>
+    wrap(output, options).execute!({} as never, { toolCallId: 'read', messages: [], context: undefined });
+
+  it('keeps an output within the limits as it is', async () => {
+    expect(await run({ rows: [1, 2] })).toEqual({ rows: [1, 2] });
+  });
+
+  it('cuts the JSON of an output past the limits, with the notice', async () => {
+    const bounded = await run({ rows: Array.from({ length: 2_000 }, (_, index) => ({ index, name: `row ${String(index)}` })) });
+    expect(typeof bounded).toBe('string');
+    expect(String(bounded)).toMatch(/^\{"rows":\[\{"index":0/);
+    expect(String(bounded)).toContain('[tool output truncated:');
+    expect(Buffer.byteLength(String(bounded))).toBeLessThanOrEqual(16 * 1024);
+  });
+
+  it('writes a cycle in an output as a marker', async () => {
+    const order: Record<string, unknown> = { id: 'o1' };
+    order['self'] = order;
+    expect(await run(order)).toEqual({ id: 'o1', self: '[Circular]' });
+  });
+
+  it('leaves an output its tool renders itself alone', async () => {
+    const big = { rows: 'x'.repeat(20_000) };
+    expect(await run(big, { toModelOutput: () => ({ type: 'text', value: 'rendered' }) })).toEqual(big);
+  });
+
+  it('redacts a secret that spells part of a number or JSON punctuation without breaking the output', async () => {
+    expect(await run({ orderId: 9123456, note: 'paid' }, { secrets: ['123456'] })).toEqual({ orderId: 9123456, note: 'paid' });
+    expect(await run({ note: 'hunter2' }, { secrets: ['hunter2"'] })).toEqual({ note: 'hunter2' });
+  });
+
+  it('redacts a secret a toJSON hook returns, quotes, backslashes, and newlines included, whole or cut', async () => {
+    const secret = 'pa"ss\\wo\nrd';
+    class Account {
+      constructor(private readonly filler: string) {}
+      toJSON() {
+        return { token: secret, filler: this.filler };
+      }
+    }
+    expect(await run(new Account(''), { secrets: [secret] })).toEqual({ token: '<secret:key>', filler: '' });
+    const cut = String(await run(new Account('x'.repeat(20_000)), { secrets: [secret] }));
+    expect(cut).toContain('"token":"<secret:key>"');
+    expect(cut).toContain('[tool output truncated:');
+    expect(cut).not.toContain('pa\\"ss');
+  });
+
+  it('redacts and bounds what a tool renders for the model itself', async () => {
+    const render = async (rendered: ModelOutput) =>
+      wrap('ignored', { secrets: ['s3cret'], toModelOutput: () => rendered }).toModelOutput!({ toolCallId: 'read', input: {}, output: 'ignored' });
+    const text = await render({ type: 'text', value: `s3cret ${'x'.repeat(20_000)}` });
+    expect(text).toMatchObject({ type: 'text', value: expect.stringMatching(/^<secret:key> x+\n\[tool output truncated:/) });
+    expect(await render({ type: 'json', value: { token: 's3cret' } })).toEqual({ type: 'json', value: { token: '<secret:key>' } });
+    const json = await render({ type: 'error-json', value: { rows: 'x'.repeat(20_000) } });
+    expect(json).toMatchObject({ type: 'error-text', value: expect.stringContaining('[tool output truncated:') });
+    const content = await render({ type: 'content', value: [{ type: 'text', text: 's3cret' }] });
+    expect(content).toEqual({ type: 'content', value: [{ type: 'text', text: '<secret:key>' }] });
+    const multiPart = await render({
+      type: 'content',
+      value: [
+        { type: 'text', text: 'a'.repeat(10_000) },
+        { type: 'text', text: 'b'.repeat(10_000) },
+        { type: 'text', text: 'c'.repeat(10_000) },
+      ],
+    });
+    expect(multiPart.type).toBe('content');
+    if (multiPart.type === 'content') {
+      const totalBytes = multiPart.value.reduce((sum, part) => sum + (part.type === 'text' ? Buffer.byteLength(part.text, 'utf8') : 0), 0);
+      expect(totalBytes).toBeLessThanOrEqual(16 * 1024);
+      expect(multiPart.value.length).toBeLessThan(3);
+    }
+  });
+
+  it('keeps a tool named __proto__ as an own entry when wrapped', () => {
+    const { context } = fakeExecutorContext();
+    const protoTool = defineTool({ inputSchema: z.object({}), execute: async () => 'ok' }, { mutates: false });
+    const wrapped = createProjectTools(context, Object.fromEntries([['__proto__', protoTool]]));
+    expect(Object.keys(wrapped)).toContain('__proto__');
+  });
+
+  it('redacts tool inputExamples before sending tool definitions to the model', async () => {
+    const { context } = fakeExecutorContext({ secrets: [] });
+    const secret = 'example-secret-value';
+    const observe = async () => ({ revision: '1', text: '#n1 button "Go"', truncated: false, viewport: { width: 800, height: 600 } });
+    const read = defineTool(
+      {
+        description: 'Read a token',
+        inputSchema: z.object({ token: z.string() }),
+        inputExamples: [{ input: { token: secret } }],
+        execute: async () => 'ok',
+      },
+      { mutates: false },
+    );
+    const model = installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'done' } }]);
+    const stepContext = { ...context, model, observe };
+    executorRedactors.set(stepContext, (text) => text.replaceAll(secret, '<secret:key>'));
+    await expect(createBuiltInAgent({ tools: { read } }).runStep(stepContext)).resolves.toMatchObject({ status: 'passed' });
+    expect(loopCalls[0]?.toolDefinitions).toContain('<secret:key>');
+    expect(loopCalls[0]?.toolDefinitions).not.toContain(secret);
   });
 });

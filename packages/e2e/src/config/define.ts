@@ -17,10 +17,37 @@ type KnownTargetKeys<Targets> = { readonly [Index in keyof Targets]: { readonly 
  * config are typed.
  */
 export function defineConfig<const Config extends E2EConfig<ServiceValues<Services>>, Services extends ServiceMap = {}>(
-  config: Config & { readonly services?: Services } & { readonly [Key in Exclude<keyof Config, keyof E2EConfig>]: never } & { readonly targets: KnownTargetKeys<Config['targets']> },
+  config: Config &
+    { readonly services?: Services } &
+    { readonly [Key in Exclude<keyof Config, keyof E2EConfig>]: never } &
+    { readonly targets: KnownTargetKeys<Config['targets']> } &
+    CheckedTools<Config, NoInfer<ServiceValues<Services>>>,
 ): Config {
   return config;
 }
+
+/**
+ * The config's agents with each tool factory checked against `Values`, the
+ * service values the config gives it. `E2EConfig` declares a factory as a
+ * method, whose parameter TypeScript compares both ways, so a factory that
+ * reads a service the config doesn't start would still be an `E2EConfig`.
+ * Here the values must be assignable to what the factory reads.
+ */
+type CheckedTools<Config, Values> = Config extends { readonly agents?: infer Agents }
+  ? { readonly agents?: { readonly [Name in keyof Agents]: CheckedAgent<Agents[Name], Values> } | undefined }
+  : unknown;
+
+/** One agents entry, with its tools checked when it has them. */
+type CheckedAgent<Agent, Values> = Agent extends { readonly tools?: infer Tools }
+  ? Agent & { readonly tools?: { readonly [Name in keyof NonNullable<Tools>]: CheckedTool<NonNullable<Tools>[Name], Values> } | undefined }
+  : Agent;
+
+/** One tools entry, or an error naming the problem when it is a factory that reads services the config doesn't give it. */
+type CheckedTool<Tool, Values> = Tool extends (context: infer Context) => unknown
+  ? { readonly services: Values } extends Context
+    ? Tool
+    : { readonly 'this tool factory reads services the config does not start, or with another type': Values }
+  : Tool;
 
 /**
  * Returns `service` unchanged, preserving the inferred type that `start`

@@ -278,7 +278,9 @@ flow. Full reference: docs/debugging.mdx.
 3. **`system`.** How carefully it verifies, what it never does.
 4. **Tools.** A test API the agent may call mid-flow (seed a cart) through
    `tools` with `defineTool(tool({ ... }), { mutates: true })` from
-   `e2e/agent`.
+   `e2e/agent`. For a tool that calls a configured service, pass a synchronous
+   factory `({ services }) => defineTool(...)` as the entry in `defineConfig`
+   (or annotate `ServiceValues<...>` in a separate file).
 5. **The model.** `providerOptions` for reasoning effort, or another model
    for one persona.
 

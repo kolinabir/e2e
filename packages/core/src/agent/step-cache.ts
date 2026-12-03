@@ -217,7 +217,7 @@ export class StepTraceSession {
     this.countAfterEndMismatch();
   }
 
-  /** Records one mutating project-tool call as a replay-ending gap. */
+  /** Records one project-tool call as a replay-ending gap. */
   recordGap(toolName: string): void {
     this.recorder?.recordGap(toolName);
     this.countAfterEndMismatch();

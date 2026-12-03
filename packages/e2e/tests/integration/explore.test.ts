@@ -354,6 +354,53 @@ describe('e2e explore', () => {
     expect(events).toEqual(['start inbox', 'plan', 'stop inbox']);
   }, 120_000);
 
+  it("gives an explorer's tool factory the services, and the tool calls them in the runner process", async () => {
+    let plans = 0;
+    const model = installExploreModel({
+      plan: () => {
+        plans += 1;
+        return plans === 1 ? { decision: 'step', title: 'Inbox', instruction: 'Read the inbox' } : { decision: 'finish', summary: 'Read the inbox.' };
+      },
+      loop: (call) =>
+        call.toolResults.length === 0
+          ? [{ toolName: 'read_inbox', input: {} }]
+          : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'read it' } }],
+    });
+    const calls: number[] = [];
+    const outcome = await runExplore(project, app, model, {
+      rawConfig: {
+        targets: [{ name: 'web', engine: web(), app: { url: app.url } }] as never,
+        services: {
+          inbox: defineService({
+            async *start() {
+              yield {
+                latest: (to: string) => {
+                  calls.push(process.pid);
+                  return `code for ${to}`;
+                },
+              };
+            },
+          }),
+        },
+        agents: {
+          default: {
+            model,
+            tools: {
+              read_inbox: ({ services }) => {
+                const inbox = services['inbox'] as { latest(to: string): Promise<string> };
+                return defineTool({ description: 'reads the inbox', inputSchema: z.object({}), execute: () => inbox.latest('ada') }, { mutates: false });
+              },
+            },
+          },
+        },
+      },
+    });
+
+    expect(outcome.report.run.errors).toEqual([]);
+    expect(loopCalls.at(-1)!.toolResults).toContain('code for ada');
+    expect(calls).toEqual([process.pid]);
+  }, 120_000);
+
   it('redacts a registered secret value the goal spells out from the title, artifact names, report, and model input', async () => {
     const value = 'goal-Secret-5Tq8Wz';
     const goal = `Explore the home page with key ${value}`;

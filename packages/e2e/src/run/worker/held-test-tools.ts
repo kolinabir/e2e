@@ -9,6 +9,7 @@ import { OperationQueue } from '@e2e-dev/core/lib/agent/operation-queue';
 import { executorRedactors } from '@e2e-dev/core/lib/agent/redaction';
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import { createStepExecution } from '@e2e-dev/core/lib/agent/step-execution';
+import { resolveAgentTools } from '@e2e-dev/core/lib/config/agent';
 import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import { classifyError, ConfigurationError, errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { abortError, cancelledError, Deadline, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
@@ -481,7 +482,7 @@ export class HeldTestTools {
       screen,
       locator: engine,
       session,
-      tools: agent.tools,
+      tools: resolveAgentTools(agent.tools, this.options.services, `agents.${config.agentNames[0]}`),
       redaction: { redact, redactCut },
       projectRoot: config.projectRoot,
       attemptDir: runtime.artifacts.dir,
