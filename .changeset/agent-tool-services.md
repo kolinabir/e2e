@@ -3,4 +3,4 @@
 "@e2e-dev/core": patch
 ---
 
-An `agents.<name>.tools` entry can now be a function `({ services }) => defineTool(...)`, so agent tools can call configured services typed from the config's `services`. Steps that call a read-only project tool now replay from cache only up to that call and finish live (re-record older steps to pick this up), and oversized structured tool outputs are trimmed at the same size limit as text.
+Allow entries in `agents.<name>.tools` to be functions that receive the config's `services` and return a `defineTool` tool, so agent tools can call configured services. Cached replay now stops at read-only project tool calls too so the agent doesn't replay stale data. [Project tools](https://e2e.com/docs/tools#use-a-service-from-a-tool)
