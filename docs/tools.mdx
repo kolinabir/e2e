@@ -121,18 +121,10 @@ other service data reaches the model as plain text.
   import type { ServiceValues } from 'e2e';
   import { defineTool } from 'e2e/agent';
   import { tool } from 'ai';
-  import { z } from 'zod';
   import type { email } from '../services/email.ts';
 
   export const readInbox = ({ services }: { services: ServiceValues<{ email: typeof email }> }) =>
-    defineTool(
-      tool({
-        description: 'Read emails sent to an address',
-        inputSchema: z.object({ address: z.string() }),
-        execute: async ({ address }) => services.email.received(address),
-      }),
-      { mutates: false },
-    );
+    defineTool(tool({ /* ... */ execute: async ({ address }) => services.email.received(address) }), { mutates: false });
   ```
 </Accordion>
 

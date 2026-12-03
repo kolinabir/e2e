@@ -209,7 +209,7 @@ describe('TraceRecorder', () => {
     expect(read?.payload.actions[0]).toMatchObject({ name: 'scroll', direction: 'down', times: 5 });
   });
 
-  it('marks a gap that ends replay for a mutating project tool', () => {
+  it('marks a gap that ends replay for a project tool', () => {
     const recorder = makeRecorder();
     recorder.record({ name: 'tap', node: upgradeButton });
     recorder.recordGap('seed_cart');
@@ -251,6 +251,15 @@ describe('TraceRecorder', () => {
       expect(actions).toEqual([{ name: 'tool', summary: 'tool seed_cart' }]);
     });
 
+    it('turns a run with a tool gap inside it into one derived gap', () => {
+      const recorder = makeRecorder();
+      recorder.record({ name: 'type', node: digitBox, value: '4' });
+      recorder.recordGap('read_inbox');
+      recorder.record({ name: 'type', node: digitBox, value: '8' });
+      recorder.gapFrom(0, 'minted-token');
+      expect(recorder.finalize(conclusion)?.actions).toEqual([gap]);
+    });
+
     it('changes nothing on a truncated recording, which never replays', () => {
       const recorder = makeRecorder({ maxActions: 3 });
       typeDigits(recorder);
@@ -269,6 +278,16 @@ describe('TraceRecorder', () => {
     const trace = recorder.finalize(conclusion);
     expect(trace?.actions).toHaveLength(2);
     expect(trace?.truncated).toBe(true);
+  });
+
+  it('keeps the replayable prefix past the action cap when a gap already ends replay', () => {
+    const recorder = makeRecorder({ maxActions: 2 });
+    recorder.record({ name: 'tap', node: upgradeButton });
+    recorder.recordGap('read_inbox');
+    recorder.record({ name: 'tap', node: upgradeButton });
+    const trace = recorder.finalize(conclusion);
+    expect(trace?.actions.map((action) => action.name)).toEqual(['tap', 'tool']);
+    expect(trace?.truncated).toBeUndefined();
   });
 
   it('returns no trace for a step that committed nothing', () => {

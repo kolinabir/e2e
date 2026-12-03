@@ -340,9 +340,8 @@ function resolveTools(value: unknown, label: string, allowFactories: boolean): R
       `${label}.tools must be an object of tools by name, each from defineTool`,
     );
   }
-  const tools: [string, AgentToolEntry][] = [];
-  for (const [name, entry] of Object.entries(value)) {
-    if (entry === undefined) continue;
+  const tools = definedEntries(value);
+  for (const [name, entry] of Object.entries(tools)) {
     const key = `${label}.tools.${name}`;
     if (isToolFactory(entry)) {
       if (!allowFactories) {
@@ -361,9 +360,8 @@ function resolveTools(value: unknown, label: string, allowFactories: boolean): R
     if (harness !== undefined) {
       throw new ConfigurationError('INVALID_CONFIG', `${key}: the ${name} tool name is reserved for the tool the harness adds in ${harness}; rename it`);
     }
-    tools.push([name, entry]);
   }
-  return Object.fromEntries(tools);
+  return tools as Readonly<Record<string, AgentToolEntry>>;
 }
 
 /**

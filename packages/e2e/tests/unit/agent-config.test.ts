@@ -244,6 +244,9 @@ describe('the built-in agent options', () => {
         `agents.ux.tools.${name}: the ${name} tool name is reserved for the agent's own tools`,
       );
     }
+    const factory = vi.fn(readOnlyTool);
+    expect(() => resolve({ agents: { ux: { tools: { tap: factory } } } })).toThrow("agents.ux.tools.tap: the tap tool name is reserved for the agent's own tools");
+    expect(factory).not.toHaveBeenCalled();
   });
 
   it('rejects the names of the tools the harness adds in an agent step, an e2e mcp session, and explore', () => {

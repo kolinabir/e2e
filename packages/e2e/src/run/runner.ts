@@ -1196,10 +1196,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
 
     if (hasWork) {
       const serviceValues = copyServiceValues(services.wire, services.call);
-      // A tool factory that throws or returns no tool fails the run here,
-      // once, before any app command starts, rather than in every test. The
-      // in-memory tests' agents take the place of the config's by name, as
-      // `explore` replaces the one it explores as, so no factory runs twice.
+      // The in-memory tests' agents replace the config's of the same name, as `explore` replaces the one it explores as.
       checkAgentTools(new Map([...config.agents, ...(options.tests?.agents ?? [])]), serviceValues);
       processes = await startDeclaredProcesses(targets, config.projectRoot, processHooks, interrupted, debug, { services: serviceValues });
     }

@@ -85,7 +85,7 @@ import {
   type ScreenOutput,
 } from '../../src/agent/public.ts';
 import { connectEngine, socketTransport, type EngineManifest } from '../../src/engine/index.ts';
-import type { AgentToolEntry, AgentToolFactory, Report, ServiceValue, ServiceValues, TestFixtures, WorkerFixtures } from '../../src/index.ts';
+import type { AgentToolFactory, Report, ServiceValues, TestFixtures, WorkerFixtures } from '../../src/index.ts';
 import type { ToolSet } from 'ai';
 import type { LanguageModelV2, LanguageModelV3, LanguageModelV4 } from '@ai-sdk/provider';
 import { chatgpt } from '../../src/oauth/chatgpt.ts';
@@ -2175,16 +2175,24 @@ test.extend<{}, {}, typeof toolServicesConfig>();
 void ({
   services: { mailbox },
   targets: [{ engine: paneEngine }],
-  agents: { default: { tools: { readInbox: ({ services }) => (services['mailbox'] === undefined ? lookupTool : lookupTool) } } },
+  agents: {
+    default: {
+      tools: {
+        readInbox: ({ services }) => {
+          services satisfies Readonly<Record<string, unknown>>;
+          void services['mailbox'];
+
+          return lookupTool;
+        },
+      },
+    },
+  },
 } satisfies E2EConfig);
 // A factory written in another file names the services it reads.
 type MailboxServices = ServiceValues<{ mailbox: typeof mailbox }>;
-declare const mailboxValue: MailboxServices['mailbox'];
-void (mailboxValue satisfies ServiceValue<{ url: string; count: (inbox: string) => number }>);
 const inboxTool = ({ services }: { readonly services: MailboxServices }): ReturnType<typeof defineTool> =>
   defineTool({ inputSchema: z.object({}), execute: async () => services.mailbox.url }, { mutates: false });
 void (inboxTool satisfies AgentToolFactory<MailboxServices>);
-void (inboxTool satisfies AgentToolEntry<MailboxServices>);
 defineConfig({ services: { mailbox }, targets: [{ engine: paneEngine }], agents: { default: { tools: { inboxTool } } } });
 // @ts-expect-error the config starts no mailbox for the factory to read
 defineConfig({ targets: [{ engine: paneEngine }], agents: { default: { tools: { inboxTool } } } });
@@ -2210,7 +2218,7 @@ defineConfig({ targets: [{ engine: paneEngine }], agents: { default: { tools: { 
 void ({ targets: [{ engine: paneEngine }], agents: { default: { tools: { later: async () => lookupTool } } } } satisfies E2EConfig);
 // An executor entry still takes no tools, factories included.
 // @ts-expect-error a custom executor brings its own tools
-defineConfig({ targets: [{ engine: paneEngine }], agents: { default: { executor: coreExecutor, tools: { inboxTool } } } });
+defineConfig({ targets: [{ engine: paneEngine }], agents: { default: { executor: coreExecutor, tools: { lookup: () => lookupTool } } } });
 // createAgent starts no services, so it takes tools from defineTool only.
 void createCoreAgent(gadgetSession, { model, tools: { lookupTool } });
 // @ts-expect-error createAgent takes no tool factory

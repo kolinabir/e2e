@@ -104,7 +104,6 @@ async function openHostWorker<Fixtures extends object>(options: OpenHostOptions)
     const serviceValues = copyServiceValues(services.wire, services.call);
 
     const host = await Promise.resolve().then(() => {
-      // A tool factory that throws or returns no tool fails here, before the app command starts.
       checkAgentTools(config.agents, serviceValues);
 
       return openStandaloneHost({

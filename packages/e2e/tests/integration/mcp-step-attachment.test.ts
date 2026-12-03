@@ -714,7 +714,7 @@ ${CONFIG.replace('  video: true,', `  video: true,
     expect(await held.exited).toBe(0);
   });
 
-  it("reads the config's services in attached run_code and calls their functions in the run's process", async () => {
+  it("reads the config's services in attached run_code and a tool built from them, and calls their functions in the run's process", async () => {
     const config = `import { appendFileSync } from 'node:fs';
 ${CONFIG.replace('export default {', `const inbox = {
   async *start() {
@@ -730,13 +730,17 @@ ${CONFIG.replace('export default {', `const inbox = {
 };
 
 export default {
-  services: { inbox },`)}`;
+  services: { inbox },`).replace('      tools: {', `      tools: {
+        inbox_record: ({ services }) => defineTool({
+          description: 'Records a line in the inbox.',
+          inputSchema: z.object({ what: z.string() }),
+          execute: async ({ what }) => services.inbox.url + ' ' + await services.inbox.record(what),
+        }, { mutates: false }),`)}`;
 
     const dir = project(`await screen.pause(); ${STEP}`, config);
     const held = await pause(dir);
     const { client } = await mcp(dir);
-
-    await openSession(client, { attach: held.id });
+    const attached = await openSession(client, { attach: held.id });
 
     const ran = await invoke(client, 'call', {
       tool: 'run_code',
@@ -745,42 +749,9 @@ export default {
 
     expect(ran.isError, ran.text).toBe(false);
     expect(ran.text).toContain('{"url":"http://inbox.test","length":8}');
-    expect(readFileSync(path.join(dir, 'events.log'), 'utf8')).toBe('record attached\n');
-
-    expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
-    expect(await held.exited).toBe(0);
-  });
-
-  it("builds a tool factory from the config's services in an attachment, and the tool calls them in the run's process", async () => {
-    const config = `import { appendFileSync } from 'node:fs';
-${CONFIG.replace('export default {', `const inbox = {
-  async *start() {
-    yield {
-      latest: (to: string) => {
-        appendFileSync('events.log', 'latest ' + to + '\\n');
-
-        return 'code for ' + to;
-      },
-    };
-  },
-};
-
-export default {
-  services: { inbox },`).replace('      tools: {', `      tools: {
-        inbox_code: ({ services }) => defineTool({
-          description: 'Reads the newest code the inbox received.',
-          inputSchema: z.object({ to: z.string() }),
-          execute: async ({ to }) => services.inbox.latest(to),
-        }, { mutates: false }),`)}`;
-
-    const dir = project(`await screen.pause(); ${STEP}`, config);
-    const held = await pause(dir);
-    const { client } = await mcp(dir);
-    const attached = await openSession(client, { attach: held.id });
-
-    expect(await toolNames(client, attached.session)).toContain('inbox_code');
-    expect(await invoke(client, 'call', { tool: 'inbox_code', args: { to: 'grace' } })).toEqual({ text: 'code for grace', isError: false });
-    expect(readFileSync(path.join(dir, 'events.log'), 'utf8')).toBe('latest grace\n');
+    expect(await toolNames(client, attached.session)).toContain('inbox_record');
+    expect(await invoke(client, 'call', { tool: 'inbox_record', args: { what: 'tool' } })).toEqual({ text: 'http://inbox.test 4', isError: false });
+    expect(readFileSync(path.join(dir, 'events.log'), 'utf8')).toBe('record attached\nrecord tool\n');
 
     expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
     expect(await held.exited).toBe(0);

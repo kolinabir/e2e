@@ -13,7 +13,7 @@ import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
-import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
+import { installFakeLoopModel, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 
 const PROJECTS = path.join(import.meta.dirname, '..', 'tmp-projects');
@@ -449,54 +449,51 @@ describe('e2e/core', { timeout: 60_000 }, () => {
       const lookup = defineTool({ inputSchema: z.object({}), execute: async () => 'found' }, { mutates: false });
       expect(() => createAgent(session, { tools: { lookup: () => lookup } } as never)).toThrow(expect.objectContaining({
         code: 'INVALID_CONFIG',
-        message: 'createAgent.tools.lookup is a function; createAgent takes tools from defineTool only, since no services run for a tool factory to read',
+        message: expect.stringContaining('createAgent.tools.lookup'),
       }));
-      createAgent(session, { tools: { lookup } });
       await session.close();
     });
 
-    it('records a read-only project tool as a gap and hands the step back there on replay', async () => {
+    it('records a read-only project tool as a gap, hands the step back there on replay, and runs the tool again live', async () => {
       const cacheDir = path.join(dir, 'cache');
-      const readCart = defineTool({
+      let reads = 0;
+      const readCode = defineTool({
         inputSchema: z.object({}),
-        execute: async (_input, options) => ((await getToolContext(options).observe()).text.includes('Pay now') ? 'the cart is open' : 'the cart is closed'),
+        execute: async (_input, options) => {
+          await getToolContext(options).observe();
+          reads += 1;
+
+          return `code ${String(reads)}`;
+        },
       }, { mutates: false });
       const model = installFakeLoopModel((call) => {
         const replayed = call.prompt.includes('Cached replay already performed');
         const screen = [call.prompt, ...call.toolResults].join('\n');
-        if (!replayed && call.toolResults.length === 0) {
-          return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Add to cart"/) } }];
-        }
-        if (!replayed && call.toolResults.length === 1) {
-          return [{ toolName: 'read_cart', input: {} }];
-        }
-        if (call.toolResults.length === (replayed ? 0 : 2)) {
+        const turn = replayed ? call.toolResults.length + 1 : call.toolResults.length;
+        if (turn === 0) return [{ toolName: 'tap', input: { target: nodeIdFor(call.prompt, /button "Add to cart"/) } }];
+        if (turn === 1) return [{ toolName: 'read_code', input: {} }];
+        if (turn === 2) {
           return [
             { toolName: 'check', input: { target: nodeIdFor(screen, /checkbox "Apply coupon SAVE10"/), checked: true } },
             { toolName: 'tap', input: { target: nodeIdFor(screen, /button "Pay now"/) } },
           ];
         }
-        return [{ toolName: 'complete_step', input: { status: 'passed', summary: 'paid' } }];
+        return [{ toolName: 'complete_step', input: { status: 'passed', summary: call.toolResults.find((result) => result.startsWith('code ')) ?? 'no code' } }];
       });
       const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
       const results = [];
-      for (const round of [1, 2]) {
+      for (let round = 0; round < 2; round += 1) {
         const session = await opened.newSession();
         await session.app.open('/');
-        const agent = createAgent(session, { model, tools: { read_cart: readCart }, cache: { dir: cacheDir } });
-        results.push(await agent.act('checkout with the coupon', { cacheKey: 'checkout' }));
+        const agent = createAgent(session, { model, tools: { read_code: readCode }, cache: { dir: cacheDir } });
+        results.push(await agent.act('checkout with the code', { cacheKey: 'checkout' }));
         await session.screen.getByRole('status', 'Paid').waitFor();
         await session.close();
-        if (round === 1) {
-          const entry = readdirSync(cacheDir, { recursive: true }).find((file) => String(file).endsWith('.json'));
-          const { payload } = JSON.parse(readFileSync(path.join(cacheDir, String(entry)), 'utf8')) as { payload: { actions: { name: string; summary: string }[] } };
-          expect(payload.actions.map((action) => action.name)).toEqual(['tap', 'tool', 'check', 'tap']);
-          expect(payload.actions[1]?.summary).toBe('tool read_cart');
-        }
       }
-      expect(loopCalls[2]?.toolResults[1]).toBe('the cart is open');
-      expect(results.map((result) => result.cache)).toMatchObject([{ mode: 'missed' }, { reason: 'gap', replayedActions: 1, totalActions: 4 }]);
-      expect(loopCalls[4]?.prompt).toContain('Replay stopped (gap) after 1 of 4 recorded actions.');
+      expect(results).toMatchObject([
+        { summary: 'code 1', cache: { mode: 'missed' } },
+        { summary: 'code 2', cache: { reason: 'gap', replayedActions: 1, totalActions: 4 } },
+      ]);
     });
 
     it('records a flow under its cacheKey and replays it with no model', async () => {

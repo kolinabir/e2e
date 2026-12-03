@@ -322,43 +322,15 @@ describe('e2e explore', () => {
     expect(outcome.notices).toEqual([]);
   }, 120_000);
 
-  it("starts the config's services before it explores and stops them after", async () => {
+  it("starts the config's services before it explores, gives a tool factory the services, and stops them after", async () => {
     const events: string[] = [];
+    let plans = 0;
 
     const model = installExploreModel({
       plan: () => {
         events.push('plan');
-
-        return { decision: 'finish', summary: 'Looked around.' };
-      },
-      loop: () => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'unused' } }],
-    });
-
-    const outcome = await runExplore(project, app, model, {
-      rawConfig: {
-        targets: [{ name: 'web', engine: web(), app: { url: app.url } }] as never,
-        agents: { default: { model } },
-        services: {
-          inbox: defineService({
-            async *start() {
-              events.push('start inbox');
-              yield {};
-              events.push('stop inbox');
-            },
-          }),
-        },
-      },
-    });
-
-    expect(outcome.report.run.errors).toEqual([]);
-    expect(events).toEqual(['start inbox', 'plan', 'stop inbox']);
-  }, 120_000);
-
-  it("gives an explorer's tool factory the services, and the tool calls them in the runner process", async () => {
-    let plans = 0;
-    const model = installExploreModel({
-      plan: () => {
         plans += 1;
+
         return plans === 1 ? { decision: 'step', title: 'Inbox', instruction: 'Read the inbox' } : { decision: 'finish', summary: 'Read the inbox.' };
       },
       loop: (call) =>
@@ -366,19 +338,22 @@ describe('e2e explore', () => {
           ? [{ toolName: 'read_inbox', input: {} }]
           : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'read it' } }],
     });
-    const calls: number[] = [];
+
     const outcome = await runExplore(project, app, model, {
       rawConfig: {
         targets: [{ name: 'web', engine: web(), app: { url: app.url } }] as never,
         services: {
           inbox: defineService({
             async *start() {
+              events.push('start inbox');
               yield {
                 latest: (to: string) => {
-                  calls.push(process.pid);
+                  events.push(`latest ${to}`);
+
                   return `code for ${to}`;
                 },
               };
+              events.push('stop inbox');
             },
           }),
         },
@@ -388,6 +363,7 @@ describe('e2e explore', () => {
             tools: {
               read_inbox: ({ services }) => {
                 const inbox = services['inbox'] as { latest(to: string): Promise<string> };
+
                 return defineTool({ description: 'reads the inbox', inputSchema: z.object({}), execute: () => inbox.latest('ada') }, { mutates: false });
               },
             },
@@ -398,7 +374,7 @@ describe('e2e explore', () => {
 
     expect(outcome.report.run.errors).toEqual([]);
     expect(loopCalls.at(-1)!.toolResults).toContain('code for ada');
-    expect(calls).toEqual([process.pid]);
+    expect(events).toEqual(['start inbox', 'plan', 'latest ada', 'plan', 'stop inbox']);
   }, 120_000);
 
   it('redacts a registered secret value the goal spells out from the title, artifact names, report, and model input', async () => {

@@ -486,7 +486,6 @@ export class SessionHost {
         );
       }
       const serviceValues = copyServiceValues(services.wire, services.call);
-      // A tool factory that throws or returns no tool fails the open here, before the app command starts.
       checkAgentTools(config.agents, serviceValues);
 
       const attempt = await openStandaloneAttempt({
