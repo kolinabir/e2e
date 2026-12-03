@@ -206,14 +206,16 @@ interface FoundParams {
  * its value, collecting both. `ancestors` holds the objects on the path to
  * `value` only: an object reached twice by different paths is an ordinary
  * DAG, which JSON writes twice. Each value JSON writes costs at least one
- * canonical byte, and an object or array two, so the walk stops once that
- * floor passes `MAX_PARAMS_BYTES`, before a shared object or array is copied
- * more times than memory holds. A value JSON drops (`undefined`, a function)
- * costs nothing here, so it still fails as a value JSON cannot hold.
+ * canonical byte, an object two, and an array its brackets and the comma
+ * between each pair of slots, holes included, which `map` never visits. The
+ * walk stops once that floor passes `MAX_PARAMS_BYTES`, before a shared or
+ * sparse array is copied or written out past what memory holds. A value JSON
+ * drops (`undefined`, a function) costs nothing here, so it still fails as a
+ * value JSON cannot hold.
  */
 function projectParams(value: unknown, pointer: string, found: FoundParams, ancestors: Set<unknown>, api: string): unknown {
   if (value !== undefined && typeof value !== 'function' && typeof value !== 'symbol') {
-    found.minBytes += typeof value === 'object' && value !== null ? 2 : 1;
+    found.minBytes += typeof value !== 'object' || value === null ? 1 : Array.isArray(value) ? 1 + Math.max(1, value.length) : 2;
     if (found.minBytes > MAX_PARAMS_BYTES) {
       throw new TestError('INVALID_ARGUMENT', `${api} params exceed ${MAX_PARAMS_BYTES} canonical bytes`);
     }

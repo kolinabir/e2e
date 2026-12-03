@@ -70,6 +70,14 @@ describe('validateParams', () => {
     );
   });
 
+  it('stops a sparse array before JSON writes out its holes', () => {
+    const slots: unknown[] = [];
+    slots.length = 1_000_000_000;
+    expect(() => validateParams({ slots } as never, 'agent.act')).toThrow(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT', message: 'agent.act params exceed 65536 canonical bytes' }),
+    );
+  });
+
   it('names an undefined value as the problem however many there are', () => {
     const params = Object.fromEntries(Array.from({ length: 70_000 }, (_, index) => [`k${String(index)}`, undefined]));
     expect(() => validateParams(params as never, 'agent.act')).toThrow('must be JSON-safe');

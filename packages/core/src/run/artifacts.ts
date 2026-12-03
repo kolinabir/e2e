@@ -233,13 +233,17 @@ export function writeNumberedArtifact(dir: string, relative: string, bytes: Uint
   }
 }
 
+/** Characters of a label a screenshot's file name keeps, well inside a file system's 255-byte name limit. */
+const MAX_LABEL_CHARS = 100;
+
 /**
  * Writes a screenshot an executor or tool attaches into an artifact
- * directory as `<label>.png`, the label cut to file-name characters, numbered
- * when the name is taken (`writeNumberedArtifact`). Returns the file's name.
+ * directory as `<label>.png`, the label cut to file-name characters and to
+ * `MAX_LABEL_CHARS`, numbered when the name is taken
+ * (`writeNumberedArtifact`). Returns the file's name.
  */
 export function writeScreenshot(dir: string, label: string, bytes: Uint8Array): string {
-  return writeNumberedArtifact(dir, `${label.replace(/[^A-Za-z0-9_-]+/g, '-')}.png`, bytes);
+  return writeNumberedArtifact(dir, `${label.replace(/[^A-Za-z0-9_-]+/g, '-').slice(0, MAX_LABEL_CHARS)}.png`, bytes);
 }
 
 /**

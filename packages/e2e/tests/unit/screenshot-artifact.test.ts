@@ -26,4 +26,8 @@ describe('writeScreenshot', () => {
     expect(names).toEqual(['Defect-1.png', 'Defect-1-2.png', 'Defect-1-3.png']);
     expect(names.map((name) => [...readFileSync(path.join(dir, name))])).toEqual([[1], [2], [3]]);
   });
+
+  it('cuts a long label to a file name the file system takes', () => {
+    expect(writeScreenshot(dir, 'x'.repeat(300), new Uint8Array([1]))).toBe(`${'x'.repeat(100)}.png`);
+  });
 });
