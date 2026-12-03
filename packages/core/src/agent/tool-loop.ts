@@ -12,7 +12,6 @@
  */
 
 import { executorRedactors, redactToolResult } from './redaction.ts';
-import { toolOutputJson } from './tool-output.ts';
 import { processSecrets, redactProviderKeys } from '../run/secrecy.ts';
 import type { StepTurn } from '../run/steps.ts';
 import type { AssistantModelMessage, ModelMessage, StepResult, Tool, ToolCallPart, ToolExecutionOptions, ToolSet } from 'ai';
@@ -341,10 +340,9 @@ class LoopRun {
               const output = part.output;
               // Run JSON serialization before redaction: dictionaries, class
               // instances and toJSON hooks must expose the text a provider sees.
-              // A cycle is written as a marker rather than failing the turn.
               const serialized = output.type === 'json' || output.type === 'error-json'
                 // oxlint-disable-next-line e2e/no-unchecked-json -- round-trips this process's own JSON.stringify of an SDK JSON payload to honor toJSON before redacting
-                ? { ...output, value: JSON.parse(toolOutputJson(output.value) ?? 'null') as typeof output.value }
+                ? { ...output, value: JSON.parse(JSON.stringify(output.value)) as typeof output.value }
                 : output;
               return { ...part, output: redactToolResult(context, serialized) };
             }),
@@ -478,47 +476,20 @@ class LoopRun {
       recorded[name] = {
         ...tool,
         execute: (input: never, options: ToolExecutionOptions<unknown>) => {
-          const before = this.callsBefore(options.toolCallId);
-          if (before.some((call) => call.toolName === 'complete_step')) {
+          if (this.callsBefore(options.toolCallId).some((call) => call.toolName === 'complete_step')) {
             return Promise.resolve(`${name} did not run: complete_step came before it in this turn, and nothing after a verdict runs.`);
           }
-          // The SDK starts a turn's calls together, in the model's order.
-          // Each call waits for the ones before it, so a read-only tool reads
-          // the screen the actions before it left and its trace gap lands
-          // after them. A call the SDK refused never starts, so it is not
-          // waited on. This call is known before it waits, so the calls
-          // after it and a verdict wait for it.
-          // Waiting on the last call that started is enough: it started only
-          // once the one before it had settled.
-          const previous = before.findLast((call) => this.ranCalls.has(call.toolCallId));
-          const earlier = previous === undefined ? undefined : this.ranCalls.get(previous.toolCallId);
-          let settle: (problem: string | undefined) => void = () => {};
-          this.ranCalls.set(options.toolCallId, new Promise((resolve) => {
-            settle = resolve;
-          }));
-          const run = (): unknown => {
-            let result: unknown;
-            try {
-              // Read per call: a handler replaced after the tools were built is the one that runs.
-              result = tool.execute!(input, options);
-            } catch (error) {
-              settle('failed');
-              throw error;
-            }
-            const tracked = trackOutcome(name, result);
-            void tracked.problem.then(settle);
-            return tracked.result;
-          };
-          if (earlier === undefined) return run();
-          return earlier.then(async () => {
-            const result = run();
-            if (!isAsyncIterable(result)) return await result;
-            // A waiting call's result is a promise, so an iterable result is
-            // read to its end here, and its last value is the output.
-            let last: unknown;
-            for await (const value of result) last = value;
-            return last;
-          });
+          let result: unknown;
+          try {
+            // Read per call: a handler replaced after the tools were built is the one that runs.
+            result = tool.execute!(input, options);
+          } catch (error) {
+            this.ranCalls.set(options.toolCallId, Promise.resolve('failed'));
+            throw error;
+          }
+          const tracked = trackOutcome(name, result);
+          this.ranCalls.set(options.toolCallId, tracked.problem);
+          return tracked.result;
         },
       } as ToolSet[string];
     }
@@ -1026,8 +997,7 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
   return typeof value === 'object' && value !== null && typeof (value as { then?: unknown }).then === 'function';
 }
 
-/** True for a value `for await` reads, such as what an `async *execute()` tool returns. */
-export function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
+function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
   return typeof value === 'object' && value !== null && Symbol.asyncIterator in value;
 }
 

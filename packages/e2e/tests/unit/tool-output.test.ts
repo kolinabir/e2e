@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { boundToolOutput, MAX_TOOL_OUTPUT_BYTES, MAX_TOOL_OUTPUT_LINES, toolOutputJson } from '@e2e-dev/core/lib/agent/tool-output';
+import { boundToolOutput, MAX_TOOL_OUTPUT_BYTES, MAX_TOOL_OUTPUT_LINES } from '@e2e-dev/core/lib/agent/tool-output';
 
 /** The whole returned text, notice included, must fit the advertised limits. */
 function expectWithinLimits(text: string, maxLines = MAX_TOOL_OUTPUT_LINES, maxBytes = MAX_TOOL_OUTPUT_BYTES): void {
@@ -50,24 +50,5 @@ describe('boundToolOutput', () => {
     expect(bound.totalBytes).toBe(1200);
     expectWithinLimits(bound.text, 10, 1024);
     expect(bound.text).not.toContain('�');
-  });
-});
-
-describe('toolOutputJson', () => {
-  it('writes a cycle as a marker instead of throwing', () => {
-    const order: Record<string, unknown> = { id: 'o1', lines: [] };
-    order['self'] = order;
-    (order['lines'] as unknown[]).push({ order });
-    expect(toolOutputJson(order)).toBe('{"id":"o1","lines":[{"order":"[Circular]"}],"self":"[Circular]"}');
-    const list: unknown[] = ['a'];
-    list.push(list);
-    expect(toolOutputJson(list)).toBe('["a","[Circular]"]');
-  });
-
-  it('writes an object met twice outside a cycle both times, and honors toJSON and indentation', () => {
-    const shared = { at: new Date(0) };
-    expect(toolOutputJson({ first: shared, second: shared })).toBe(JSON.stringify({ first: shared, second: shared }));
-    expect(toolOutputJson({ a: [1] }, 2)).toBe(JSON.stringify({ a: [1] }, null, 2));
-    expect(toolOutputJson(undefined)).toBeUndefined();
   });
 });

@@ -406,15 +406,12 @@ export class ActionDispatcher {
     if (!call.mutates) {
       this.accounting.checkpoint();
       if (this.accounting.closed) throw new AgentError('CANCELLED', 'the step has ended');
-      // Recorded at the call, not through the queue: the built-in agent's
-      // loop starts a turn's calls one after another, so the actions the
-      // model sent before this tool are already recorded, and a read-only
-      // tool called from inside a mutating one never waits on the queue
-      // that one holds. `typedRun` stays intact so a split code typed before
-      // and after a read-only tool still moves the gap back to its first piece.
+      // Recorded outside the queue: a read-only tool may call `observe()`,
+      // `read()`, or be called from inside a mutating tool, which would wait
+      // on the queue and deadlock. `typedRun` stays intact so a split code
+      // typed before and after a read-only tool still moves the gap back to
+      // its first piece.
       this.options.trace()?.recordGap(call.name);
-      // Outside the queue: a read-only tool may observe or read, which
-      // waits on the queue itself.
       return run();
     }
     return this.queue.run(async () => {

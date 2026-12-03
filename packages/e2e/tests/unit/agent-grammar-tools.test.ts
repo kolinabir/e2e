@@ -17,8 +17,6 @@ import { createGrammarTools, createVerdictTool, grammarTools } from '@e2e-dev/co
 import { createBuiltInAgent, createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
 import { createToolLoopExecutor } from '@e2e-dev/core/lib/agent/tool-loop';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
-import { executorRedactors } from '@e2e-dev/core/lib/agent/redaction';
-import type { Tool } from 'ai';
 import { fakeExecutorContext } from '../helpers/fake-executor-context.ts';
 import { installFakeLoopModel, loopCalls } from '../helpers/fake-loop-model.ts';
 
@@ -34,9 +32,6 @@ it('does not repeat a static assertion opening to request pixels it cannot use',
   })).resolves.toMatchObject({ status: 'passed' });
   expect(observe).toHaveBeenCalledExactlyOnceWith({ pixels: false });
 });
-
-/** What a tool's `toModelOutput` renders for the model. */
-type ModelOutput = Awaited<ReturnType<NonNullable<Tool['toModelOutput']>>>;
 
 /** An input each tool accepts; a tool added to the grammar without one fails the vocabulary check. */
 const ACCEPTED: Readonly<Record<string, Record<string, unknown>>> = {
@@ -541,78 +536,5 @@ describe('the loop guard waits longer on the built-in observe only', () => {
     await expect(executor.runStep({ ...context, model })).resolves.toMatchObject({ status: 'failed' });
     expect(observed()).toBe(5);
     expect(writes).toHaveLength(5);
-  });
-});
-
-describe('a project tool that returns structured output', () => {
-  /** The tool's wrapped form in a step whose redactor replaces each of `secrets`. */
-  const wrap = (output: unknown, options: { secrets?: readonly string[]; toModelOutput?: () => ModelOutput } = {}) => {
-    const { context } = fakeExecutorContext();
-    executorRedactors.set(context, (text) => (options.secrets ?? []).reduce((redacted, secret) => redacted.replaceAll(secret, '<secret:key>'), text));
-    const { toModelOutput } = options;
-    const tool = defineTool({ inputSchema: z.object({}), execute: async () => output, ...(toModelOutput === undefined ? {} : { toModelOutput }) }, { mutates: false });
-    return createProjectTools(context, { read: tool })['read']!;
-  };
-  const run = (output: unknown, options: { secrets?: readonly string[]; toModelOutput?: () => ModelOutput } = {}) =>
-    wrap(output, options).execute!({} as never, { toolCallId: 'read', messages: [], context: undefined });
-
-  it('keeps an output within the limits as it is', async () => {
-    expect(await run({ rows: [1, 2] })).toEqual({ rows: [1, 2] });
-  });
-
-  it('cuts the JSON of an output past the limits, with the notice', async () => {
-    const bounded = await run({ rows: Array.from({ length: 2_000 }, (_, index) => ({ index, name: `row ${String(index)}` })) });
-    expect(typeof bounded).toBe('string');
-    expect(String(bounded)).toMatch(/^\{"rows":\[\{"index":0/);
-    expect(String(bounded)).toContain('[tool output truncated:');
-    expect(Buffer.byteLength(String(bounded))).toBeLessThanOrEqual(16 * 1024);
-  });
-
-  it('writes a cycle in an output as a marker', async () => {
-    const order: Record<string, unknown> = { id: 'o1' };
-    order['self'] = order;
-    expect(await run(order)).toEqual({ id: 'o1', self: '[Circular]' });
-  });
-
-  it('leaves an output its tool renders itself alone', async () => {
-    const big = { rows: 'x'.repeat(20_000) };
-    expect(await run(big, { toModelOutput: () => ({ type: 'text', value: 'rendered' }) })).toEqual(big);
-  });
-
-  it('redacts a secret that spells part of a number or JSON punctuation without breaking the output', async () => {
-    expect(await run({ orderId: 9123456, note: 'paid' }, { secrets: ['123456'] })).toEqual({ orderId: 9123456, note: 'paid' });
-    expect(await run({ note: 'hunter2' }, { secrets: ['hunter2"'] })).toEqual({ note: 'hunter2' });
-  });
-
-  it('redacts a secret a toJSON hook returns, quotes, backslashes, and newlines included, whole or cut', async () => {
-    const secret = 'pa"ss\\wo\nrd';
-    class Account {
-      constructor(private readonly filler: string) {}
-      toJSON() {
-        return { token: secret, filler: this.filler };
-      }
-    }
-    expect(await run(new Account(''), { secrets: [secret] })).toEqual({ token: '<secret:key>', filler: '' });
-    const cut = String(await run(new Account('x'.repeat(20_000)), { secrets: [secret] }));
-    expect(cut).toContain('"token":"<secret:key>"');
-    expect(cut).toContain('[tool output truncated:');
-    expect(cut).not.toContain('pa\\"ss');
-  });
-
-  it('runs an async *execute() tool to its end and keeps the last value it yielded', async () => {
-    const steps: string[] = [];
-    const { context } = fakeExecutorContext();
-    const tool = defineTool({
-      inputSchema: z.object({}),
-      async *execute() {
-        steps.push('first');
-        yield { progress: 'half' };
-        steps.push('second');
-        yield { rows: [1, 2] };
-      },
-    }, { mutates: false });
-    const output = await createProjectTools(context, { read: tool })['read']!.execute!({} as never, { toolCallId: 'read', messages: [], context: undefined });
-    expect(output).toEqual({ rows: [1, 2] });
-    expect(steps).toEqual(['first', 'second']);
   });
 });
