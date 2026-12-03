@@ -103,19 +103,20 @@ async function openHostWorker<Fixtures extends object>(options: OpenHostOptions)
 
     const serviceValues = copyServiceValues(services.wire, services.call);
 
-    const host = await Promise.resolve().then(() => {
-      checkAgentTools(config.agents, serviceValues);
+    let host: Awaited<ReturnType<typeof openStandaloneHost>>;
 
-      return openStandaloneHost({
+    try {
+      checkAgentTools(config.agents, serviceValues);
+      host = await openStandaloneHost({
         config, target, headed: options.headed ?? false, env, signal,
         services: serviceValues,
         ...(options.onNotice === undefined ? {} : { notice: options.onNotice }),
       });
-    }).catch(async (cause: unknown) => {
+    } catch (cause) {
       await services.stop((failure) => notice(`cleanup after a failed start: ${errorMessage(failure)}`));
 
       throw cause;
-    });
+    }
 
     const closeHost = async (): Promise<readonly SerializedError[]> => {
       try {
