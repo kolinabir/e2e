@@ -846,8 +846,9 @@ and passes its id to every `tools`, `call`, and `close_session`.
 - When a shared app command exits on its own, the server logs the exit,
   with the command's recent output when the command sets
   [`log`](/web#let-the-runner-start-it), and the next session starts the
-  command again. Sessions that were already open stay on the stopped app:
-  close and reopen them.
+  command again. Sessions that were already open are not restarted, though
+  on a fixed port their next page load reaches the restarted app. Close and
+  reopen them to start clean.
 - On mobile, each session needs its own simulator or emulator: declare one
   target per device, each naming its `device`, and open each session on its
   own target.
