@@ -70,6 +70,20 @@ describe('validateParams', () => {
     );
   });
 
+  it('stops a long string or key shared many times before JSON writes out every copy', () => {
+    let text: unknown = 'x'.repeat(65_536 / 4);
+    let keyed: unknown = { ['k'.repeat(65_536 / 4)]: 0 };
+    for (let level = 0; level < 14; level += 1) {
+      text = [text, text];
+      keyed = [keyed, keyed];
+    }
+    for (const shared of [text, keyed]) {
+      expect(() => validateParams({ shared } as never, 'agent.act')).toThrow(
+        expect.objectContaining({ code: 'INVALID_ARGUMENT', message: 'agent.act params exceed 65536 canonical bytes' }),
+      );
+    }
+  });
+
   it('stops a sparse array before JSON writes out its holes', () => {
     const slots: unknown[] = [];
     slots.length = 1_000_000_000;

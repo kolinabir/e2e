@@ -202,20 +202,34 @@ interface FoundParams {
 }
 
 /**
+ * The fewest canonical bytes JSON writes for `value` itself, before what it
+ * holds: a string's characters and quotes, an object's braces, an array's
+ * brackets and the comma between each pair of slots, holes included, which
+ * `map` never visits. A value JSON drops (`undefined`, a function) costs
+ * nothing, so it still fails as a value JSON cannot hold.
+ */
+function minJsonBytes(value: unknown): number {
+  if (value === undefined || typeof value === 'function' || typeof value === 'symbol') return 0;
+  if (typeof value === 'string') return value.length + 2;
+  if (isUnique(value)) return value.value.length + 2;
+  if (typeof value !== 'object' || value === null) return 1;
+  return Array.isArray(value) ? 1 + Math.max(1, value.length) : 2;
+}
+
+/**
  * Replaces every Secret leaf with its placeholder and every Unique leaf with
  * its value, collecting both. `ancestors` holds the objects on the path to
  * `value` only: an object reached twice by different paths is an ordinary
- * DAG, which JSON writes twice. Each value JSON writes costs at least one
- * canonical byte, an object two, and an array its brackets and the comma
- * between each pair of slots, holes included, which `map` never visits. The
- * walk stops once that floor passes `MAX_PARAMS_BYTES`, before a shared or
- * sparse array is copied or written out past what memory holds. A value JSON
- * drops (`undefined`, a function) costs nothing here, so it still fails as a
- * value JSON cannot hold.
+ * DAG, which JSON writes twice. Every value adds `minJsonBytes`, and the key
+ * it sits under (`keyBytes`, its characters, quotes, and colon) when JSON
+ * writes it, so the walk stops once that floor passes `MAX_PARAMS_BYTES`,
+ * before a shared or sparse value is copied or written out past what memory
+ * holds.
  */
-function projectParams(value: unknown, pointer: string, found: FoundParams, ancestors: Set<unknown>, api: string): unknown {
-  if (value !== undefined && typeof value !== 'function' && typeof value !== 'symbol') {
-    found.minBytes += typeof value !== 'object' || value === null ? 1 : Array.isArray(value) ? 1 + Math.max(1, value.length) : 2;
+function projectParams(value: unknown, pointer: string, found: FoundParams, ancestors: Set<unknown>, api: string, keyBytes = 0): unknown {
+  const bytes = minJsonBytes(value);
+  if (bytes > 0) {
+    found.minBytes += bytes + keyBytes;
     if (found.minBytes > MAX_PARAMS_BYTES) {
       throw new TestError('INVALID_ARGUMENT', `${api} params exceed ${MAX_PARAMS_BYTES} canonical bytes`);
     }
@@ -236,7 +250,7 @@ function projectParams(value: unknown, pointer: string, found: FoundParams, ance
   const projected = Array.isArray(value)
     ? value.map((entry, index) => projectParams(entry, paramPointer(pointer, index), found, ancestors, api))
     : Object.fromEntries(
-      Object.entries(value).map(([key, entry]) => [key, projectParams(entry, paramPointer(pointer, key), found, ancestors, api)]),
+      Object.entries(value).map(([key, entry]) => [key, projectParams(entry, paramPointer(pointer, key), found, ancestors, api, key.length + 3)]),
     );
   ancestors.delete(value);
   return projected;
