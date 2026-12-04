@@ -1,5 +1,11 @@
 # @e2e-dev/mobile
 
+## 0.13.2
+
+### Patch Changes
+
+- [#2589](https://github.com/e2e-inc/e2e/pull/2589) [`7951a6b`](https://github.com/e2e-inc/e2e/commit/7951a6b6a0ad3eb641cc0b4d15d54f677e8e12fe) Thanks [@satya164](https://github.com/satya164)! - Released with the engine contract change that requires `platform` on every engine. Each of these engines already declares it.
+
 ## 0.13.1
 
 ### Patch Changes

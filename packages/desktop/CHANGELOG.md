@@ -1,5 +1,13 @@
 # @e2e-dev/desktop
 
+## 0.1.2
+
+### Patch Changes
+
+- [#2614](https://github.com/e2e-inc/e2e/pull/2614) [`3f33087`](https://github.com/e2e-inc/e2e/commit/3f3308707183b51920d8492571c24866657e5664) Thanks [@okwasniewski](https://github.com/okwasniewski)! - On macOS 27, `screen` and `desktop.windows()` leave out the Window sharing button and the small window macOS puts in the title bar of a recorded or shared window. A toolbar search field with no room to show reads as the `button` that opens it, not as a `textbox` no fill could reach.
+
+- [#2589](https://github.com/e2e-inc/e2e/pull/2589) [`7951a6b`](https://github.com/e2e-inc/e2e/commit/7951a6b6a0ad3eb641cc0b4d15d54f677e8e12fe) Thanks [@satya164](https://github.com/satya164)! - Released with the engine contract change that requires `platform` on every engine. Each of these engines already declares it.
+
 ## 0.1.1
 
 ### Patch Changes
