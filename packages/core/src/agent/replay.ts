@@ -13,6 +13,7 @@
  */
 
 import { isRelocatableDescriptor, MAIN_LIST_SHARE, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
+import { expandToolAction, expandToolTracePostcondition, readToolOutputLeaf } from '../cache/tool-template.ts';
 import {
   isNodeAction,
   isTapActionName,
@@ -28,7 +29,7 @@ import type { RedactedNode } from './observation.ts';
 import { hasCause } from '../internal/errors.ts';
 import { clampToViewport, containsPoint, type Box } from '../internal/geometry.ts';
 import { sleep } from '../internal/time.ts';
-import type { ScrollDirection } from '../types.ts';
+import type { JsonValue, ScrollDirection } from '../types.ts';
 import {
   isRuntimeHardStop,
   type ExecutorActions,
@@ -63,6 +64,19 @@ export type ObservedScreen = {
 /** The only capture variant that can establish trace targets or anchors. */
 export type SemanticScreen = Extract<ObservedScreen, { kind: 'semantic' }>;
 
+/** One recorded project-tool call handed to the host during replay. */
+export interface ReplayToolCall {
+  readonly name: string;
+  readonly mutates: boolean;
+  readonly input: JsonValue;
+}
+
+/** What the host returned from replaying one recorded project-tool call. */
+export type ReplayToolResult =
+  | { readonly status: 'ok'; readonly output: JsonValue; readonly outputDigest: string }
+  | { readonly status: 'gap'; readonly why: string }
+  | { readonly status: 'failed'; readonly why: string; readonly uncertain?: true };
+
 /** What the replay engine needs from the dispatch, and nothing more. */
 export interface ReplayHost {
   /** False once any capture in this step loses semantic evidence. */
@@ -75,6 +89,10 @@ export interface ReplayHost {
   observe(mode: SettleMode): Promise<ObservedScreen>;
   /** The step's policed action grammar; targets are fresh-observation ids. */
   readonly actions: ExecutorActions;
+  /** Executes a recorded project tool during replay when the agent exposes project tools. */
+  readonly callTool?: (call: ReplayToolCall) => Promise<ReplayToolResult>;
+  /** Records a replayed read-only project tool once replay decides to continue past it. */
+  readonly commitReplayedTool?: (call: { readonly tool: string; readonly mutates: false; readonly input: JsonValue; readonly output: JsonValue }) => void;
   readonly signal: AbortSignal;
   remainingMs(): number;
 }
@@ -86,6 +104,8 @@ export interface ReplayOutcome {
   readonly total: number;
   /** Prose summaries of the executed actions, for the hand-off notice. */
   readonly summaries: readonly string[];
+  /** Trace with bound `{{tool:...}}` placeholders in end postconditions filled from this replay's tool outputs. */
+  readonly resolvedTrace?: ActionTrace;
   /** Present exactly when `completed` is false. */
   readonly stopReason?: ReplayHandOffReason;
   /** The action whose commit state is unknown, on `action-uncertain` only. */
@@ -169,7 +189,7 @@ function pointEnd({ point, within }: TracePointEnd): PointEnd {
     : { point, within: { descriptor: within.target, fx: within.fx, fy: within.fy } };
 }
 
-function planCall(action: RecordedAction, actions: ExecutorActions): PlannedCall {
+function planCall(action: Exclude<RecordedAction, { readonly name: 'callTool' }>, actions: ExecutorActions): PlannedCall {
   if (isNodeAction(action)) {
     const { name, modifiers } = action;
     return {
@@ -293,10 +313,55 @@ export async function replayTrace(
     return { completed: false, executed: summaries.length, total, summaries, stopReason, ...(stoppedAt === undefined ? {} : { stoppedAt }) };
   };
 
+  const boundValues = new Map<string, string>();
   let previous: RecordedAction | undefined;
-  for (const [position, action] of trace.actions.entries()) {
-    current = { index: position + 1, summary: action.summary };
+  for (const [position, rawAction] of trace.actions.entries()) {
+    current = { index: position + 1, summary: rawAction.summary };
     if (!host.traceEligible) return stop('action-failed');
+    const action = expandToolAction(rawAction, boundValues);
+    if (action === undefined) return stop('gap', undefined, 'missing bound tool output');
+    if (action.name === 'callTool') {
+      if (host.callTool === undefined) return stop('gap');
+      let result: ReplayToolResult;
+      try {
+        result = await host.callTool({ name: action.tool, mutates: action.mutates, input: action.input });
+      } catch (cause) {
+        if (isReplayFatal(cause, host.signal)) throw cause;
+        if (isUncertainCommit(cause)) return { ...stop('action-uncertain'), uncertainAction: action.summary };
+        return stop('action-failed', undefined, firstLine(cause));
+      }
+      if (result.status === 'failed') {
+        if (result.uncertain === true) return { ...stop('action-uncertain'), uncertainAction: action.summary };
+        return stop('action-failed', undefined, result.why);
+      }
+      if (result.status === 'gap') return stop('gap', undefined, result.why);
+      const paths = action.boundPaths ?? [];
+      const extracted: [string, string][] = [];
+      let missingPath: string | undefined;
+      for (const pointer of paths) {
+        const value = readToolOutputLeaf(result.output, pointer);
+        if (value === undefined) {
+          missingPath = pointer;
+          break;
+        }
+        extracted.push([`${String(position)}:${pointer}`, value]);
+      }
+      if (missingPath !== undefined) {
+        if (action.mutates) summaries.push(action.summary);
+        return stop('gap', undefined, `bound output ${missingPath === '' ? '/' : missingPath} changed type or is missing`);
+      }
+      if (result.outputDigest !== action.outputDigest && paths.length === 0) {
+        if (action.mutates) summaries.push(action.summary);
+        return stop('gap', undefined, 'tool output changed');
+      }
+      for (const [key, value] of extracted) boundValues.set(key, value);
+      if (!action.mutates) {
+        host.commitReplayedTool?.({ tool: action.tool, mutates: false, input: action.input, output: result.output });
+      }
+      summaries.push(action.summary);
+      if (action.mutates) previous = action;
+      continue;
+    }
     const planned = planCall(action, host.actions);
     if (planned.kind === 'gap') {
       return { ...stop('gap'), ...(planned.derived === undefined ? {} : { derived: planned.derived }) };
@@ -392,7 +457,9 @@ export async function replayTrace(
     summaries.push(action.summary);
     previous = action;
   }
-  return { completed: true, executed: summaries.length, total, summaries };
+  const resolvedTrace = expandToolTracePostcondition(trace, boundValues);
+  if (resolvedTrace === undefined) return stop('gap', undefined, 'missing bound tool output in end state');
+  return { completed: true, executed: summaries.length, total, summaries, ...(resolvedTrace === trace ? {} : { resolvedTrace }) };
 }
 
 /**

@@ -215,10 +215,13 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
       );
     }
     environment.models.preflight(resolved, name);
+    const services = environment.services ?? {};
+    const label = `agents.${name}`;
+    const tools = resolved.executor === undefined ? () => resolveAgentTools(resolved.tools, services, label) : undefined;
     const selection: AgentSelection = {
       name,
       config: resolved,
-      executor: resolved.executor ?? lazyBuiltInAgent(resolved, environment.services ?? {}, `agents.${name}`),
+      executor: resolved.executor ?? lazyBuiltInAgent(resolved, services, label),
       // The built-in agent's assertions go to the judgment tier, so a
       // configured `judge` judges them. Only a custom executor judges its
       // own assertions through `runStep`.
@@ -229,6 +232,7 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
       // on its first call, unless the executor answers judgments itself.
       judge: lazily(() => environment.models.judge(resolved, name, environment.attempt)),
       agentContext: joinAgentContext(resolved.context, environment.agentContext),
+      ...(tools === undefined ? {} : { tools }),
     };
     selections.set(name, selection);
     return selection;

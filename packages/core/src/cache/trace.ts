@@ -18,7 +18,7 @@
 
 import type { KeyModifier } from '../engine/contract.ts';
 import { timestamp } from '../internal/ids.ts';
-import type { ScrollDirection } from '../types.ts';
+import type { JsonValue, ScrollDirection } from '../types.ts';
 import { bound } from '../internal/text.ts';
 import type { RecordedModel } from './trace-fields.ts';
 
@@ -401,6 +401,22 @@ export interface ToolGapAction extends ActionBase {
   readonly derived?: DerivedReason;
 }
 
+/**
+ * One replayable project-tool call. Replay invokes the tool with its recorded
+ * `input`: if the fresh output's canonical digest matches `outputDigest`,
+ * replay continues; if it differs and `boundPaths` is non-empty, replay binds
+ * each pointer's fresh value into later actions and end anchors; otherwise
+ * replay stops as a gap and hands off to the model.
+ */
+export interface CallToolAction extends ActionBase {
+  readonly name: 'callTool';
+  readonly tool: string;
+  readonly mutates: boolean;
+  readonly input: JsonValue;
+  readonly outputDigest: string;
+  readonly boundPaths?: readonly string[];
+}
+
 export type RecordedAction =
   | NodeAction
   | TypeAction
@@ -422,7 +438,8 @@ export type RecordedAction =
   | TypeTextAction
   | PressKeyAction
   | DismissKeyboardAction
-  | ToolGapAction;
+  | ToolGapAction
+  | CallToolAction;
 
 export interface ActionTrace {
   readonly actions: readonly RecordedAction[];
@@ -561,7 +578,21 @@ function mapPointEnd<E extends TracePointEnd>(end: E, map: TraceTextMap): E | un
   return target === undefined ? undefined : { ...end, within: { ...end.within, target } };
 }
 
-function mapActionText(action: RecordedAction, map: TraceTextMap): RecordedAction | undefined {
+/** Maps every string leaf inside a JSON value, preserving structure; `undefined` aborts the whole value. */
+function mapJsonText(value: JsonValue, map: TraceTextMap): JsonValue | undefined {
+  if (typeof value === 'string') return map(value);
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return each(value as readonly JsonValue[], (item) => mapJsonText(item, map));
+  const out: Record<string, JsonValue> = {};
+  for (const [key, item] of Object.entries(value)) {
+    const mapped = mapJsonText(item, map);
+    if (mapped === undefined) return undefined;
+    out[key] = mapped;
+  }
+  return out;
+}
+
+export function mapActionText(action: RecordedAction, map: TraceTextMap): RecordedAction | undefined {
   const summary = map(action.summary);
   if (summary === undefined) return undefined;
   const withSummary = <A extends RecordedAction>(next: A): A => (summary === next.summary ? next : { ...next, summary });
@@ -626,6 +657,10 @@ function mapActionText(action: RecordedAction, map: TraceTextMap): RecordedActio
       const to = mapPointEnd(action.to, map);
       return from === undefined || to === undefined ? undefined : withSummary({ ...action, from, to });
     }
+    case 'callTool': {
+      const input = mapJsonText(action.input, map);
+      return input === undefined ? undefined : withSummary({ ...action, input });
+    }
     case 'back':
     case 'resize':
     case 'switchTab':
@@ -635,6 +670,10 @@ function mapActionText(action: RecordedAction, map: TraceTextMap): RecordedActio
     case 'tool':
       return withSummary(action);
   }
+}
+
+export function mapDescriptorListText(descriptors: readonly TraceTargetDescriptor[], map: TraceTextMap): TraceTargetDescriptor[] | undefined {
+  return mapDescriptors(descriptors, map);
 }
 
 /**

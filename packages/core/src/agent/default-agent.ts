@@ -253,7 +253,7 @@ export function createProjectTools(
     wrapped[name] = {
       ...tool,
       execute: async (input: never, executionOptions: ToolExecutionOptions<unknown>) => {
-        const result: unknown = await context.budgets.runTool({ name, mutates }, async () =>
+        const result: unknown = await context.budgets.runTool({ name, mutates, input }, async () =>
           execute(input, withToolContext(executionOptions, {
             observe: (options) => {
               if (mutates) {

@@ -67,8 +67,11 @@ with a custom `executor`.
 | `mutates: false` | Read-only. Runs without an action slot and may observe the screen or read node properties. |
 | `platforms: ['ios', 'android']` | Offers the tool only on those platforms. Omit it to offer the tool on every target. |
 
-A step that calls a project tool replays from the [cache](/cache#limits-and-gaps)
-only up to that call, and the agent finishes the step live.
+A step that calls a project tool can replay from the [cache](/cache#limits-and-gaps)
+with no model calls when the tool returns the same result or when later actions
+use fields directly from its structured JSON output (such as `{ code }` typed
+into a verification field). When the output changes unexpectedly, replay stops
+there and hands the rest of the step to the agent.
 
 ## Use a service from a tool
 

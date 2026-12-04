@@ -17,8 +17,13 @@
  * over those collaborators, borrowed through a small host each.
  */
 
+import type { Tool, ToolExecutionOptions } from 'ai';
 import { isFileApp } from '../config/app.ts';
+import { MAX_TRACE_ACTIONS } from '../cache/trace.ts';
+import { canonicalToolOutput } from '../cache/tool-template.ts';
+import { loadAiSdkIfInstalled } from './ai-sdk.ts';
 import { executorRedactors } from './redaction.ts';
+import { toolAppliesTo, withToolContext } from './tool.ts';
 import type { StepTurn } from '../run/steps.ts';
 import { writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
@@ -36,7 +41,7 @@ import { projectPriorSteps, serializeLedger } from './ledger.ts';
 import { instantiateLanguageModel, isUnservedModelError, unservedModelError } from './model/sdk.ts';
 import type { AgentObservation } from './observation.ts';
 import type { ObservationFeed } from './observation-feed.ts';
-import type { ObservedScreen } from './replay.ts';
+import type { ObservedScreen, ReplayToolCall, ReplayToolResult } from './replay.ts';
 import { appLocation } from '../cache/route.ts';
 import type { StepAccounting } from './step-accounting.ts';
 import { createStepExecution, type StepExecutionBindings } from './step-execution.ts';
@@ -48,7 +53,7 @@ const EXPLORATION_MAX_ACTIONS = 10;
 const EXPLORATION_MAX_MODEL_CALLS = 6;
 
 /** What a dispatch needs of the agent a step runs with; an interactive step supplies its own. */
-export type DispatchAgent = Pick<AgentSelection, 'name' | 'config' | 'executor' | 'agentContext'>;
+export type DispatchAgent = Pick<AgentSelection, 'name' | 'config' | 'executor' | 'agentContext' | 'tools'>;
 
 /** Everything one dispatched step is, resolved before the step opens. */
 export interface DispatchSpec {
@@ -250,6 +255,7 @@ class ActDispatch {
       },
       actions: {
         readOnly: spec.kind === 'assert',
+        replayableTools: agent.tools !== undefined,
         instruction: spec.instruction,
         params: spec.params,
         secrets: spec.secrets,
@@ -285,7 +291,7 @@ class ActDispatch {
             agent: { name: agent.name, context: agent.agentContext },
             redact: runtime.redact,
             redactCut: runtime.redactCut,
-            maxActions: this.accounting.maxActions,
+            maxActions: MAX_TRACE_ACTIONS,
             stepIndex,
           });
   }
@@ -521,10 +527,63 @@ class ActDispatch {
   /** The cache session's narrow view of this step. */
   private cacheHost(): StepCacheHost {
     const feed = this.feed;
+    let replayToolSeq = 0;
     return {
       get traceEligible() { return feed.traceEligible; },
       observe: async (mode) => screenOf(await this.feed.probe(mode), this.runtime.app.base?.origin),
       actions: this.bindings.actions,
+      ...(this.agent.tools === undefined
+        ? {}
+        : {
+            callTool: async (call: ReplayToolCall): Promise<ReplayToolResult> => {
+              const tools = this.agent.tools?.();
+              const defined = tools?.[call.name];
+              if (
+                defined === undefined ||
+                !toolAppliesTo(defined, this.runtime.target.platform) ||
+                defined.annotations.mutates !== call.mutates
+              ) {
+                return { status: 'failed', why: `tool "${call.name}" is unavailable or changed` };
+              }
+              const tool = defined.tool as Tool;
+              if (typeof tool.execute !== 'function') {
+                return { status: 'failed', why: `tool "${call.name}" has no execute function` };
+              }
+              const validated = await validateReplayToolInput(tool.inputSchema, call.input);
+              if (!validated.ok) return { status: 'failed', why: validated.why };
+              replayToolSeq += 1;
+              const options: ToolExecutionOptions<unknown> = {
+                toolCallId: `replay-tool-${String(replayToolSeq)}`,
+                messages: [],
+                abortSignal: this.accounting.signal,
+                context: undefined,
+              };
+              const execute = tool.execute.bind(tool);
+              const { mutates } = defined.annotations;
+              const rawResult: unknown = await this.bindings.budgets.runTool(
+                { name: call.name, mutates, input: validated.value },
+                async () => resolveToolOutput(await execute(validated.value as never, withToolContext(options, {
+                  observe: (observeOptions) => {
+                    if (mutates) {
+                      throw new AgentError('POLICY_DENIED', 'only read-only tools may request observations; observe in a separate tool call');
+                    }
+                    return this.bindings.observe(observeOptions);
+                  },
+                  attachScreenshot: (pixels, label) => this.attachScreenshot(pixels, label),
+                  read: (target, readOptions) => {
+                    if (mutates) throw new AgentError('POLICY_DENIED', 'only read-only tools may read node properties');
+                    return this.bindings.read(target, readOptions);
+                  },
+                }))),
+              );
+              const canonical = canonicalToolOutput(rawResult, this.runtime.redact);
+              if (canonical === undefined) return { status: 'gap', why: 'tool output cannot be cached' };
+              return { status: 'ok', output: canonical.json, outputDigest: canonical.digest };
+            },
+            commitReplayedTool: (call) => {
+              this.stepCache?.recordToolCall(call);
+            },
+          }),
       signal: this.accounting.signal,
       remainingMs: () => this.accounting.remainingMs(),
       replaying: (active) => {
@@ -590,4 +649,47 @@ function screenOf(observation: AgentObservation, appOrigin: string | undefined):
   return observation.kind === 'semantic'
     ? { ...metadata, kind: 'semantic', nodes: observation.nodes }
     : { ...metadata, kind: 'pixels' };
+}
+
+/** Standard Schema v1 shape used by Zod v4 and other validators without loading the AI SDK. */
+interface StandardSchema {
+  readonly '~standard': {
+    validate(value: unknown): Promise<{ value?: unknown; issues?: readonly unknown[] }> | { value?: unknown; issues?: readonly unknown[] };
+  };
+}
+
+function isStandardSchema(value: unknown): value is StandardSchema {
+  if (typeof value !== 'object' || value === null || !('~standard' in value)) return false;
+  const standard = (value as { '~standard'?: unknown })['~standard'];
+  return typeof standard === 'object' && standard !== null && typeof (standard as { validate?: unknown }).validate === 'function';
+}
+
+/** Validates recorded tool input against the live tool's schema before replaying `execute`. */
+async function validateReplayToolInput(
+  schema: unknown,
+  input: JsonValue,
+): Promise<{ readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly why: string }> {
+  if (schema === undefined) return { ok: true, value: input };
+  if (isStandardSchema(schema)) {
+    const result = await schema['~standard'].validate(input);
+    return result.issues === undefined
+      ? { ok: true, value: result.value }
+      : { ok: false, why: 'recorded tool input no longer matches schema' };
+  }
+  const sdk = await loadAiSdkIfInstalled();
+  if (sdk === undefined) return { ok: false, why: 'recorded tool input schema could not be validated' };
+  const resolved = sdk.asSchema(schema as Parameters<typeof sdk.asSchema>[0]);
+  if (resolved.validate === undefined) return { ok: true, value: input };
+  const result = await resolved.validate(input);
+  return result.success
+    ? { ok: true, value: result.value }
+    : { ok: false, why: 'recorded tool input no longer matches schema' };
+}
+
+/** Drains an async-iterable tool output down to its final value, matching the AI SDK. */
+async function resolveToolOutput(value: unknown): Promise<unknown> {
+  if (typeof value !== 'object' || value === null || !(Symbol.asyncIterator in value)) return value;
+  let last: unknown;
+  for await (const chunk of value as AsyncIterable<unknown>) last = chunk;
+  return last;
 }

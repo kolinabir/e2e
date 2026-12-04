@@ -415,9 +415,10 @@ export interface ExecutorBudgets {
    * a mutating tool reserves an action-budget slot before its body runs and
    * may throw `STEP_BUDGET_EXHAUSTED`; mutations are serialized with grammar
    * actions; every call (mutating or read-only) is recorded as a step event
-   * and leaves a replay cache gap.
+   * and recorded in the trace cache (replayed when `input` is supplied on a
+   * built-in agent, or as a replay-ending gap otherwise).
    */
-  runTool<T>(call: { name: string; mutates: boolean }, body: () => Promise<T>): Promise<T>;
+  runTool<T>(call: { name: string; mutates: boolean; input?: unknown }, body: () => Promise<T>): Promise<T>;
 }
 
 /**

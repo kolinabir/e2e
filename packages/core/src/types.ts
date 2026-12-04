@@ -247,7 +247,7 @@ export type BeforeActionHook = (event: BeforeActionEvent) => void | Promise<void
 export type ActionHook = (event: ActionEvent) => void | Promise<void>;
 
 /** The name `onAction` reports a committed grammar action under, e.g. `tap`, `navigate`, or `dragAt`. */
-export type ActionName = Exclude<RecordedAction['name'], 'tool'>;
+export type ActionName = Exclude<RecordedAction['name'], 'tool' | 'callTool'>;
 
 /**
  * The fields `onAction` adds for an action, by action name; other actions add

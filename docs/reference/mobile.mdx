@@ -1241,7 +1241,8 @@ tools: { ...mobileTools(iphone, pixel), mobileData },
 - Spread `selection` into a call so it reaches the worker's device even
   before the session has an app open, as the engine's own calls do.
 - Client calls are not steps: the report shows the tool call, not what the
-  client did, and a cache replay hands off to the agent at a project tool.
+  client did. During cache replay, a project tool runs again with its recorded
+  input and hands off to the agent if its output changes unexpectedly.
 - Client calls skip e2e's guards, as with `unstable_raw`. A snapshot or
   screenshot a tool returns is not redacted or masked, even after a secret
   fill, nothing waits for the screen to settle after a call, and a tool
@@ -1355,7 +1356,8 @@ await screen.getByText('General').tap();
 await agent.act('Open About and read the iOS version');
 ```
 
-- A project-tool call such as `open_app` ends a replay.
+- Project-tool calls such as `open_app` replay with their recorded input when
+  their output stays unchanged, and hand off to the agent otherwise.
 - Declare `app.bundleId` and call `app.open()` first, so steps start on the
   same screen.
 - Switch apps through the `device` fixture between steps rather than inside

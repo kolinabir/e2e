@@ -19,7 +19,9 @@
 import { describeAction, type DescribedAction, type PlacedPoint, type RecordableAction } from '../agent/actions.ts';
 import type { RedactedNode } from '../agent/observation.ts';
 import type { ViewportPoint } from '../engine/surface.ts';
+import type { JsonValue } from '../types.ts';
 import { isRelocatableDescriptor } from './relocate.ts';
+import { canonicalToolOutput, sanitizeToolInput } from './tool-template.ts';
 import {
   DESCRIPTOR_FIELDS,
   MAX_TRACE_ACTIONS,
@@ -55,6 +57,7 @@ export interface TraceRecorderOptions {
 
 export class TraceRecorder {
   private readonly actions: RecordedAction[] = [];
+  private readonly toolOutputs = new Map<number, JsonValue>();
   private truncated = false;
   private readonly redact: (text: string) => string;
   private readonly redactCut: (text: string) => string;
@@ -96,6 +99,55 @@ export class TraceRecorder {
   }
 
   /**
+   * Reserves a slot in the recording for an in-flight project-tool call. It
+   * begins as a replay-ending `tool` gap so a throw or an uncacheable result
+   * fails closed; `completeToolCall` upgrades it to a replayable `callTool`.
+   */
+  reserveToolGap(toolName: string): number | undefined {
+    const before = this.actions.length;
+    this.recordGap(toolName);
+    return this.actions.length > before ? before : undefined;
+  }
+
+  /**
+   * Upgrades a reserved `tool` gap to a replayable `callTool` when its input
+   * and output are both secret-free, bounded JSON. Leaves the gap untouched
+   * otherwise so secrets and unserializable results never enter the trace.
+   */
+  completeToolCall(
+    index: number | undefined,
+    call: { readonly tool: string; readonly mutates: boolean; readonly input: unknown; readonly output: unknown },
+  ): void {
+    if (index === undefined) return;
+    const existing = this.actions[index];
+    if (existing?.name !== 'tool') return;
+    const input = sanitizeToolInput(call.input, this.redact);
+    const output = canonicalToolOutput(call.output, this.redact);
+    if (input === undefined || output === undefined) return;
+    this.actions[index] = {
+      name: 'callTool',
+      summary: existing.summary,
+      tool: call.tool,
+      mutates: call.mutates,
+      input,
+      outputDigest: output.digest,
+    };
+    this.toolOutputs.set(index, output.json);
+    this.lastActionAt = Date.now();
+  }
+
+  /** Records one completed replayable project-tool call directly (used when replay commits a read-only call). */
+  recordToolCall(call: { readonly tool: string; readonly mutates: boolean; readonly input: unknown; readonly output: unknown }): void {
+    const slot = this.reserveToolGap(call.tool);
+    this.completeToolCall(slot, call);
+  }
+
+  /** Recorded canonical JSON outputs of completed `callTool` actions, keyed by their index in `actions`. */
+  recordedToolOutputs(): ReadonlyMap<number, JsonValue> {
+    return this.toolOutputs;
+  }
+
+  /**
    * Records a fill whose value was this run's data as a gap, with the rule
    * that said so (`agent/derived.ts`). Replay hands the step over before it,
    * so the executor derives the value afresh, and the report can say why.
@@ -126,6 +178,9 @@ export class TraceRecorder {
     // replay: drop them without a new gap rather than keep the code as `type`.
     const handedOff = this.actions.slice(0, index).some((action) => action.name === 'tool');
     this.actions.length = index;
+    for (const key of this.toolOutputs.keys()) {
+      if (key >= index) this.toolOutputs.delete(key);
+    }
     if (!handedOff) this.recordDerivedGap(reason);
   }
 

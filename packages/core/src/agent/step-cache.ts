@@ -19,6 +19,7 @@ import { sameRoute } from '../cache/route.ts';
 import { keyContextChanges, type CacheAgentIdentity } from '../cache/identity.ts';
 import { recordedProvenance, TraceRecorder } from '../cache/recorder.ts';
 import { expandTrace, templateParams, templatesCollide, templateTrace, type ParamTemplate } from '../cache/template.ts';
+import { bindToolOutputs, matchesToolOutputLeaf } from '../cache/tool-template.ts';
 import { targetLabel, type ActionTrace, type DerivedReason, type RecordedModel, type TraceEntry, type TraceTargetDescriptor } from '../cache/trace.ts';
 import { readTraceEntry } from '../cache/trace-read.ts';
 import { sleep } from '../internal/time.ts';
@@ -221,6 +222,34 @@ export class StepTraceSession {
   recordGap(toolName: string): void {
     this.recorder?.recordGap(toolName);
     this.countAfterEndMismatch();
+  }
+
+  /** Reserves a slot for an in-flight replayable project-tool call; starts as a gap until completed. */
+  reserveToolGap(toolName: string): number | undefined {
+    const slot = this.recorder?.reserveToolGap(toolName);
+    this.countAfterEndMismatch();
+    return slot;
+  }
+
+  /** Upgrades a reserved tool slot to a replayable `callTool` once its output is known. */
+  completeToolCall(
+    index: number | undefined,
+    call: { readonly tool: string; readonly mutates: boolean; readonly input: unknown; readonly output: unknown },
+  ): void {
+    this.recorder?.completeToolCall(index, call);
+  }
+
+  /** Records one completed replayable project-tool call directly (used after replay commits a read-only call). */
+  recordToolCall(call: { readonly tool: string; readonly mutates: boolean; readonly input: unknown; readonly output: unknown }): void {
+    this.recorder?.recordToolCall(call);
+    this.countAfterEndMismatch();
+  }
+
+  /** Whether `value` is an exact leaf of an earlier replayable tool output in this step. */
+  matchesToolOutput(value: string): boolean {
+    if (this.recorder === undefined) return false;
+    const outputs = [...this.recorder.recordedToolOutputs().values()];
+    return matchesToolOutputLeaf(value, outputs, this.options.instruction, this.options.params);
   }
 
   /** Records a fill whose value was this run's data as a replay-ending gap, with the rule that said so. */
@@ -460,6 +489,8 @@ export class StepTraceSession {
         return screen;
       },
       actions: host.actions,
+      ...(host.callTool === undefined ? {} : { callTool: host.callTool }),
+      ...(host.commitReplayedTool === undefined ? {} : { commitReplayedTool: host.commitReplayedTool }),
       signal: host.signal,
       remainingMs: () => host.remainingMs(),
     };
@@ -468,14 +499,15 @@ export class StepTraceSession {
       looksBeforeFree: () => !onEndRoute(screens.at(-1)),
     });
     this.consumedReplay = true;
-    const end = outcome.completed && start?.kind === 'semantic' ? await this.endStateMatches(trace, start, screens) : undefined;
+    const checkedTrace = outcome.resolvedTrace ?? trace;
+    const end = outcome.completed && start?.kind === 'semantic' ? await this.endStateMatches(checkedTrace, start, screens) : undefined;
     const stopReason: HandOffReason | undefined = outcome.completed
       ? end?.matches === true
         ? undefined
         : 'end-mismatch'
       : (outcome.stopReason ?? 'action-failed');
-    if (stopReason === undefined) return this.selfFinalize(trace, outcome);
-    const detail = stopDetail(outcome, stopReason, trace, end?.failure);
+    if (stopReason === undefined) return this.selfFinalize(checkedTrace, outcome);
+    const detail = stopDetail(outcome, stopReason, checkedTrace, end?.failure);
     if (outcome.executed === 0) {
       // A prefix that performed nothing is a miss with a name, not a hand-off:
       // the executor starts from the top and owes the notice nothing.
@@ -656,7 +688,13 @@ export class StepTraceSession {
       if (this.info !== undefined) this.info = { ...this.info, notRecorded: 'param-collision' };
       return 'skipped';
     }
-    const templated = templateTrace(trace, this.options.templates);
+    const boundTrace = bindToolOutputs(trace, recorder.recordedToolOutputs(), {
+      instruction: this.options.instruction,
+      params: this.options.params,
+      templates: this.options.templates,
+      redact: this.options.redact,
+    });
+    const templated = templateTrace(boundTrace, this.options.templates);
     if (templated === undefined) return 'skipped';
     this.cache.staged.push({ kind: 'write', keyHash: this.keyHash, trace: templated, stepIndex: this.options.stepIndex });
     return 'staged';

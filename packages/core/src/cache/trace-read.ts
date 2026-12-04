@@ -11,6 +11,7 @@ import { isKeyModifier, KEY_MODIFIERS, type KeyModifier } from '../engine/contra
 import type { ScrollDirection } from '../types.ts';
 import { VIEWPORT_LIMITS } from '../internal/geometry.ts';
 import { readBoundedText, readRecordedModel } from './trace-fields.ts';
+import { MAX_TRACE_BOUND_PATH_CHARS, MAX_TRACE_BOUND_PATHS, readToolInputJson } from './tool-template.ts';
 import {
   DESCRIPTOR_FIELDS,
   each,
@@ -322,6 +323,34 @@ function readRecordedAction(document: unknown): RecordedAction | undefined {
       const derived = raw['derived'];
       if (derived !== undefined && !isDerivedReason(derived)) return undefined;
       return { name: 'tool', summary, ...(derived === undefined ? {} : { derived }) };
+    }
+    case 'callTool': {
+      const tool = readBoundedText(raw['tool'], MAX_TRACE_DESCRIPTOR_CHARS);
+      const mutates = raw['mutates'];
+      const input = readToolInputJson(raw['input']);
+      const outputDigest = raw['outputDigest'];
+      if (tool === undefined || typeof mutates !== 'boolean' || input === undefined || typeof outputDigest !== 'string' || !SHA256_HEX.test(outputDigest)) {
+        return undefined;
+      }
+      const boundRaw = raw['boundPaths'];
+      let boundPaths: string[] | undefined;
+      if (boundRaw !== undefined) {
+        if (!Array.isArray(boundRaw) || boundRaw.length === 0 || boundRaw.length > MAX_TRACE_BOUND_PATHS) return undefined;
+        boundPaths = [];
+        for (const item of boundRaw) {
+          if (typeof item !== 'string' || item.length > MAX_TRACE_BOUND_PATH_CHARS || (item !== '' && !item.startsWith('/'))) return undefined;
+          boundPaths.push(item);
+        }
+      }
+      return {
+        name: 'callTool',
+        summary,
+        tool,
+        mutates,
+        input,
+        outputDigest,
+        ...(boundPaths === undefined ? {} : { boundPaths }),
+      };
     }
     default:
       return undefined;

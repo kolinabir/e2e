@@ -28,7 +28,7 @@ import type {
   StepRecorder,
   VisionDegradation,
 } from '../run/steps.ts';
-import type { JsonValue, VisionMode } from '../types.ts';
+import type { AgentTool, JsonValue, VisionMode } from '../types.ts';
 import { AgentError } from './error.ts';
 import { ModelUsage, reasoningField, tokenFields } from './usage.ts';
 import type { ExecutorAttempt, StepExecutor } from './executor.ts';
@@ -77,6 +77,8 @@ export interface AgentSelection {
   readonly judge: () => ModelAdapter;
   /** Trusted project context: the agent's `context` then test/group agentContext. */
   readonly agentContext: string | undefined;
+  /** Resolved project tools for the built-in agent, used by trace replay; absent for custom executors. */
+  readonly tools?: () => Readonly<Record<string, AgentTool>>;
 }
 
 /** Attempt-scoped services one agent fixture needs. */

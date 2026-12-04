@@ -9,7 +9,7 @@ import { createAgentFixture } from '../agent/index.ts';
 import type { AgentContext, AgentSelection } from '../agent/invocation.ts';
 import { createAgentCacheContext, settleStagedTraces, type AgentCacheContext } from '../cache/context.ts';
 import { storedRecordingsFor } from '../cache/rekeyed.ts';
-import { resolveAgentConfig } from '../config/agent.ts';
+import { resolveAgentConfig, resolveAgentTools } from '../config/agent.ts';
 import type { ResolvedCacheConfig } from '../config/resolve.ts';
 import { AgentError } from '../agent/error.ts';
 import { TestError } from '../internal/errors.ts';
@@ -128,6 +128,7 @@ export function createAgent(session: Session, options: CreateAgentOptions): Cach
   const cacheConfig = cache === undefined ? undefined : resolveAgentCache(cache, config.projectRoot);
   // A missing model fails the first call that needs one, as `MODEL_UNAVAILABLE`, never the construction.
   const models = new WorkerModels(() => undefined);
+  const tools = resolved.executor === undefined ? () => resolveAgentTools(resolved.tools, {}, 'createAgent') : undefined;
   const selection: AgentSelection = {
     name: AGENT_NAME,
     config: resolved,
@@ -135,6 +136,7 @@ export function createAgent(session: Session, options: CreateAgentOptions): Cach
     customExecutor: resolved.executor !== undefined,
     judge: lazily(() => models.judge(resolved, AGENT_NAME, attempt.agentRuntime.attempt)),
     agentContext: resolved.context,
+    ...(tools === undefined ? {} : { tools }),
   };
   const base: AgentContext = {
     ...attempt.agentRuntime,

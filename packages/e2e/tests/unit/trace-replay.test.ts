@@ -188,6 +188,112 @@ describe('replayTrace', () => {
     expect(outcome).toMatchObject({ completed: false, executed: 1, stopReason: 'gap', derived: 'minted-token' });
   });
 
+  describe('callTool replay', () => {
+    const digest = 'a'.repeat(64);
+    const otherDigest = 'b'.repeat(64);
+
+    it('continues when a deterministic tool returns the same output digest', async () => {
+      const committed: unknown[] = [];
+      const host: ReplayHost = {
+        ...makeHost({}),
+        callTool: async () => ({ status: 'ok', output: { ok: true }, outputDigest: digest }),
+        commitReplayedTool: (call) => void committed.push(call),
+      };
+      const outcome = await replayTrace(
+        host,
+        trace([
+          tapUpgrade,
+          { name: 'callTool', summary: 'tool check_flag', tool: 'check_flag', mutates: false, input: {}, outputDigest: digest },
+          tapUpgrade,
+        ]),
+      );
+      expect(outcome).toMatchObject({ completed: true, executed: 3, total: 3 });
+      expect(committed).toEqual([{ tool: 'check_flag', mutates: false, input: {}, output: { ok: true } }]);
+    });
+
+    it('binds fresh output paths into downstream actions and end anchors when digest changes', async () => {
+      const typed: unknown[] = [];
+      const base = makeHost({ onAction: (name, detail) => { if (name === 'type') typed.push(detail); } });
+      const host: ReplayHost = {
+        ...base,
+        callTool: async () => ({ status: 'ok', output: { code: '918273' }, outputDigest: otherDigest }),
+      };
+      const outcome = await replayTrace(
+        host,
+        {
+          ...trace([
+            { name: 'callTool', summary: 'tool read_inbox', tool: 'read_inbox', mutates: false, input: { to: 'ada' }, outputDigest: digest, boundPaths: ['/code'] },
+            { name: 'type', summary: 'type code', target: { role: 'textbox', name: 'Email' }, value: '{{tool:0:/code}}' },
+          ]),
+          endPath: '/ok/{{tool:0:/code}}',
+          endAnchors: [{ role: 'status', name: 'Code {{tool:0:/code}}' }],
+        },
+      );
+      expect(outcome).toMatchObject({ completed: true, executed: 2, total: 2 });
+      expect(typed).toEqual([expect.objectContaining({ value: '918273' })]);
+      expect(outcome.resolvedTrace?.endPath).toBe('/ok/918273');
+      expect(outcome.resolvedTrace?.endAnchors?.[0]?.name).toBe('Code 918273');
+    });
+
+    it('stops as a gap when an unbound tool output changes or a bound path is missing', async () => {
+      const readOnlyHost: ReplayHost = {
+        ...makeHost({}),
+        callTool: async () => ({ status: 'ok', output: { changed: true }, outputDigest: otherDigest }),
+      };
+      const unbound = await replayTrace(
+        readOnlyHost,
+        trace([
+          tapUpgrade,
+          { name: 'callTool', summary: 'tool check_flag', tool: 'check_flag', mutates: false, input: {}, outputDigest: digest },
+          tapUpgrade,
+        ]),
+      );
+      expect(unbound).toMatchObject({ completed: false, executed: 1, stopReason: 'gap' });
+
+      const missingPath = await replayTrace(
+        readOnlyHost,
+        trace([
+          tapUpgrade,
+          { name: 'callTool', summary: 'tool read_inbox', tool: 'read_inbox', mutates: false, input: {}, outputDigest: digest, boundPaths: ['/code'] },
+          { name: 'type', summary: 'type code', target: { role: 'textbox', name: 'Email' }, value: '{{tool:1:/code}}' },
+        ]),
+      );
+      expect(missingPath).toMatchObject({ completed: false, executed: 1, stopReason: 'gap' });
+    });
+
+    it('counts a mutating tool as executed when its unbound output changes and stops as a gap', async () => {
+      const host: ReplayHost = {
+        ...makeHost({}),
+        callTool: async () => ({ status: 'ok', output: { cartId: 'cart_2' }, outputDigest: otherDigest }),
+      };
+      const outcome = await replayTrace(
+        host,
+        trace([
+          tapUpgrade,
+          { name: 'callTool', summary: 'tool seed_cart', tool: 'seed_cart', mutates: true, input: {}, outputDigest: digest },
+          tapUpgrade,
+        ]),
+      );
+      expect(outcome).toMatchObject({ completed: false, executed: 2, stopReason: 'gap' });
+      expect(outcome.summaries).toEqual(['tap button "Upgrade"', 'tool seed_cart']);
+    });
+
+    it('stops with action-failed when the tool is missing or rejects', async () => {
+      const host: ReplayHost = {
+        ...makeHost({}),
+        callTool: async () => ({ status: 'failed', why: 'tool "read_inbox" is unavailable or changed' }),
+      };
+      const outcome = await replayTrace(
+        host,
+        trace([
+          tapUpgrade,
+          { name: 'callTool', summary: 'tool read_inbox', tool: 'read_inbox', mutates: false, input: {}, outputDigest: digest },
+        ]),
+      );
+      expect(outcome).toMatchObject({ completed: false, executed: 1, stopReason: 'action-failed' });
+    });
+  });
+
   it('hands off with action-failed when the look before the second action throws, leaving the first action done', async () => {
     const host = makeHost({});
     host.capture = async () => {

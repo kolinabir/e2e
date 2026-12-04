@@ -290,6 +290,24 @@ describe('TraceRecorder', () => {
     expect(trace?.truncated).toBeUndefined();
   });
 
+  it('upgrades a reserved tool gap to a replayable callTool, and keeps a gap when secrets appear', () => {
+    const recorder = makeRecorder({ secrets: new Map([['tok', 's3cret-999']]) });
+    const clean = recorder.reserveToolGap('read_inbox');
+    recorder.completeToolCall(clean, { tool: 'read_inbox', mutates: false, input: { address: 'ada@test' }, output: { code: '482910' } });
+    const leakyOut = recorder.reserveToolGap('read_secret');
+    recorder.completeToolCall(leakyOut, { tool: 'read_secret', mutates: false, input: {}, output: { token: 's3cret-999' } });
+    const leakyIn = recorder.reserveToolGap('send_secret');
+    recorder.completeToolCall(leakyIn, { tool: 'send_secret', mutates: true, input: { token: 's3cret-999' }, output: 'ok' });
+
+    const trace = recorder.finalize(conclusion);
+    expect(trace?.actions[0]).toMatchObject({ name: 'callTool', tool: 'read_inbox', mutates: false, input: { address: 'ada@test' } });
+    expect(trace?.actions[1]).toEqual({ name: 'tool', summary: 'tool read_secret' });
+    expect(trace?.actions[2]).toEqual({ name: 'tool', summary: 'tool send_secret' });
+    expect(recorder.recordedToolOutputs().get(0)).toEqual({ code: '482910' });
+    expect(recorder.recordedToolOutputs().has(1)).toBe(false);
+    expect(recorder.recordedToolOutputs().has(2)).toBe(false);
+  });
+
   it('returns no trace for a step that committed nothing', () => {
     expect(makeRecorder().finalize(conclusion)).toBeUndefined();
   });

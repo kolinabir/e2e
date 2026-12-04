@@ -110,4 +110,5 @@ export const SETTLE_AFTER: Record<RecordedAction['name'], SettleAfter> = {
   pressKey: { changeWaitMs: FULL_CHANGE_WAIT_MS, look: 'held-still' },
   dismissKeyboard: { changeWaitMs: FULL_CHANGE_WAIT_MS, look: 'held-still' },
   tool: { changeWaitMs: BRIEF_CHANGE_WAIT_MS, look: 'held-still' },
+  callTool: { changeWaitMs: BRIEF_CHANGE_WAIT_MS, look: 'held-still' },
 };

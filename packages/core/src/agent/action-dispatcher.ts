@@ -140,6 +140,8 @@ function requireClickModifiers(value: readonly KeyModifier[], verb: NodeActionNa
 export interface ActionDispatcherOptions {
   /** Whether this step may only inspect the app. */
   readonly readOnly?: boolean;
+  /** True when the step's project tools can be invoked again by trace replay. */
+  readonly replayableTools?: boolean;
   readonly instruction: string;
   readonly params: Readonly<Record<string, JsonValue>> | undefined;
   /** Secrets declared in the step's params, by stable name; the only ones `typeSecret` may fill. */
@@ -396,11 +398,11 @@ export class ActionDispatcher {
 
   /**
    * Records project tools through the same budget and operation queue as
-   * grammar actions. Every call, read-only too, records a gap in the trace:
-   * what a tool returned can steer the actions after it, and replay cannot
-   * read it again.
+   * grammar actions. Built-in agent calls with `input` are recorded as
+   * replayable `callTool` actions once they return secret-free JSON; failures
+   * or calls without `input` stay as replay-ending `tool` gaps.
    */
-  runTool<T>(call: { name: string; mutates: boolean }, body: () => Promise<T>): Promise<T> {
+  runTool<T>(call: { name: string; mutates: boolean; input?: unknown }, body: () => Promise<T>): Promise<T> {
     const run = async (): Promise<T> => {
       this.accounting.checkpoint();
       if (this.accounting.closed) throw new AgentError('CANCELLED', 'the step has ended');
@@ -410,11 +412,23 @@ export class ActionDispatcher {
         await this.before();
         this.typedRun = [];
       }
+      const trace = this.options.trace();
+      const replayable = this.options.replayableTools === true && 'input' in call;
+      // Read-only probes run by trace replay are recorded only if replay
+      // continues past them (so a digest-mismatch hand-off leaves no duplicate).
+      const deferRecord = this.accounting.replayingTrace && !call.mutates && replayable;
       // `typedRun` stays intact for read-only calls so a split code typed
       // before and after one still moves the gap back to its first piece.
-      this.options.trace()?.recordGap(call.name);
+      const slot = deferRecord
+        ? undefined
+        : replayable
+          ? trace?.reserveToolGap(call.name)
+          : (trace?.recordGap(call.name), undefined);
       const name = `${PROJECT_TOOL_EVENT_PREFIX}${call.name}`;
       const value = await instrumentPhase(this.runtime, { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name }, body);
+      if (replayable && !deferRecord) {
+        trace?.completeToolCall(slot, { tool: call.name, mutates: call.mutates, input: call.input, output: value });
+      }
       if (call.mutates) {
         this.armAfter('tool');
         await this.notify('tool', (fields) => ({ ...fields, action: `${PROJECT_TOOL_EVENT_PREFIX}${call.name}`, summary: `ran ${call.name}` }));
@@ -816,6 +830,12 @@ export class ActionDispatcher {
     // types is the recording's own data and stays: an app that kept the last
     // run's value shows it on the first screen, and no model chose it.
     if (!this.accounting.replayingTrace && (action.name === 'type' || action.name === 'typeText')) {
+      // A value that came straight from an earlier replayable tool output is
+      // bound to that tool at stage time rather than flagged as a screen gap.
+      if (trace.matchesToolOutput(action.value)) {
+        trace.record(action);
+        return;
+      }
       const derived = derivedReason(action.value, this.options.instruction, this.options.params, {
         shown: this.feed.shownText(),
         pixels: this.feed.pixelsShown,
