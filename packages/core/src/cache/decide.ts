@@ -19,7 +19,7 @@ import type { StepCacheInfo } from '../run/steps.ts';
  * before the navigate does not depend on the route, so it is passed over.
  */
 export function opensWithNavigate(trace: ActionTrace): boolean {
-  return trace.actions.find((action) => action.name !== 'tool' && action.name !== 'resize' && !(action.name === 'callTool' && !action.mutates))?.name === 'navigate';
+  return trace.actions.find((action) => action.name !== 'tool' && action.name !== 'resize')?.name === 'navigate';
 }
 
 /**

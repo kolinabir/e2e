@@ -403,10 +403,11 @@ export interface ToolGapAction extends ActionBase {
 
 /**
  * One replayable project-tool call. Replay invokes the tool with its recorded
- * `input`: if the fresh output's canonical digest matches `outputDigest`,
- * replay continues; if it differs and `boundPaths` is non-empty, replay binds
- * each pointer's fresh value into later actions and end anchors; otherwise
- * replay stops as a gap and hands off to the model.
+ * `input`. Without `boundPaths`, the fresh output's canonical digest must
+ * match `outputDigest`. With them, each pointer must resolve to a scalar,
+ * whose fresh value fills later actions and end anchors, and the output with
+ * those leaves masked must match `maskedOutputDigest`. Anything else stops
+ * replay as a gap and hands off to the model.
  */
 export interface CallToolAction extends ActionBase {
   readonly name: 'callTool';
@@ -414,7 +415,9 @@ export interface CallToolAction extends ActionBase {
   readonly mutates: boolean;
   readonly input: JsonValue;
   readonly outputDigest: string;
+  /** Present exactly when `maskedOutputDigest` is. */
   readonly boundPaths?: readonly string[];
+  readonly maskedOutputDigest?: string;
 }
 
 export type RecordedAction =
@@ -587,7 +590,8 @@ function mapJsonText(value: JsonValue, map: TraceTextMap): JsonValue | undefined
   for (const [key, item] of Object.entries(value)) {
     const mapped = mapJsonText(item, map);
     if (mapped === undefined) return undefined;
-    out[key] = mapped;
+    // A `__proto__` key read from JSON is an own property; assigning it would set the prototype instead.
+    Object.defineProperty(out, key, { value: mapped, enumerable: true, writable: true, configurable: true });
   }
   return out;
 }

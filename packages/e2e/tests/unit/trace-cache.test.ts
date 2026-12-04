@@ -174,6 +174,40 @@ describe('trace-1 entry', () => {
   });
 });
 
+describe('trace-1 callTool entry', () => {
+  const digest = 'a'.repeat(64);
+  const masked = 'b'.repeat(64);
+  const boundCall: RecordedAction = {
+    name: 'callTool',
+    summary: 'tool read_inbox',
+    tool: 'read_inbox',
+    mutates: false,
+    input: { to: 'ada@test' },
+    outputDigest: digest,
+    boundPaths: ['/code'],
+    maskedOutputDigest: masked,
+  };
+  const typeCode: RecordedAction = { name: 'type', summary: 'type code', target: { role: 'textbox', name: 'Code' }, value: '{{tool:0:/code}}' };
+  const { boundPaths: _paths, maskedOutputDigest: _masked, ...plainCall } = boundCall;
+
+  it('reads a bound call whose output path a later action uses', () => {
+    expect(entryOf(trace({ actions: [boundCall, typeCode] })).payload.actions[0]).toEqual(boundCall);
+    expect(entryOf(trace({ actions: [boundCall, tap], endPath: '/done/{{tool:0:/code}}' })).payload.actions[0]).toEqual(boundCall);
+  });
+
+  const rejected: [string, RecordedAction[]][] = [
+    ['bound paths without a masked digest', [{ ...plainCall, boundPaths: ['/code'] }, typeCode]],
+    ['a masked digest without bound paths', [{ ...plainCall, maskedOutputDigest: masked }, tap]],
+    ['a bound path no later action reads', [boundCall, tap]],
+    ['a bound path only a summary reads', [boundCall, { ...tap, summary: 'tap {{tool:0:/code}}' }]],
+    ['a bound path read only before the call', [{ ...typeCode, value: '{{tool:1:/code}}' }, boundCall]],
+  ];
+
+  it.each(rejected)('rejects %s', (_label, actions) => {
+    expect(readTraceEntry(roundTrip(trace({ actions })))).toBeUndefined();
+  });
+});
+
 /** A serialized entry with raw payload overrides applied after the round-trip. */
 function withPayload(overrides: Record<string, unknown>): unknown {
   const raw = roundTrip(trace()) as Record<string, unknown>;

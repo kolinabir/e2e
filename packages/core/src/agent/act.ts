@@ -35,7 +35,7 @@ import type { ActionHook, ActOptions, AssertOptions, BeforeActionHook, ActResult
 import { AgentError, isAgentErrorCode, toAgentError } from './error.ts';
 import { redactParams, validateActOptions, validateInstruction, validateParams, validateVerdict } from './act-validation.ts';
 import { resolveBoundedBudget, resolveTimeout } from './call-options.ts';
-import { RUNTIME_CODES, type ExecutorPixels, type StepExecutorContext, type StepVerdict } from './executor.ts';
+import { isRuntimeHardStop, RUNTIME_CODES, type ExecutorPixels, type StepExecutorContext, type StepVerdict } from './executor.ts';
 import type { AgentContext, AgentSelection } from './invocation.ts';
 import { projectPriorSteps, serializeLedger } from './ledger.ts';
 import { instantiateLanguageModel, isUnservedModelError, unservedModelError } from './model/sdk.ts';
@@ -537,7 +537,7 @@ class ActDispatch {
         : {
             callTool: async (call: ReplayToolCall): Promise<ReplayToolResult> => {
               const tools = this.agent.tools?.();
-              const defined = tools?.[call.name];
+              const defined = tools !== undefined && Object.hasOwn(tools, call.name) ? tools[call.name] : undefined;
               if (
                 defined === undefined ||
                 !toolAppliesTo(defined, this.runtime.target.platform) ||
@@ -560,22 +560,35 @@ class ActDispatch {
               };
               const execute = tool.execute.bind(tool);
               const { mutates } = defined.annotations;
-              const rawResult: unknown = await this.bindings.budgets.runTool(
-                { name: call.name, mutates, input: validated.value },
-                async () => resolveToolOutput(await execute(validated.value as never, withToolContext(options, {
-                  observe: (observeOptions) => {
-                    if (mutates) {
-                      throw new AgentError('POLICY_DENIED', 'only read-only tools may request observations; observe in a separate tool call');
-                    }
-                    return this.bindings.observe(observeOptions);
+              let executed = false;
+              let rawResult: unknown;
+              try {
+                rawResult = await this.bindings.budgets.runTool(
+                  { name: call.name, mutates, input: validated.value },
+                  async () => {
+                    executed = true;
+                    return execute(validated.value as never, withToolContext(options, {
+                      observe: (observeOptions) => {
+                        if (mutates) {
+                          throw new AgentError('POLICY_DENIED', 'only read-only tools may request observations; observe in a separate tool call');
+                        }
+                        return this.bindings.observe(observeOptions);
+                      },
+                      attachScreenshot: (pixels, label) => this.attachScreenshot(pixels, label),
+                      read: (target, readOptions) => {
+                        if (mutates) throw new AgentError('POLICY_DENIED', 'only read-only tools may read node properties');
+                        return this.bindings.read(target, readOptions);
+                      },
+                    }));
                   },
-                  attachScreenshot: (pixels, label) => this.attachScreenshot(pixels, label),
-                  read: (target, readOptions) => {
-                    if (mutates) throw new AgentError('POLICY_DENIED', 'only read-only tools may read node properties');
-                    return this.bindings.read(target, readOptions);
-                  },
-                }))),
-              );
+                );
+              } catch (cause) {
+                // A throw before `execute` ran (budget, policy) is the replay's
+                // to classify. Once a mutating tool ran, what it changed before
+                // it threw is unknown, so the hand-off must verify (spec 09).
+                if (!executed || isRuntimeHardStop(cause) || this.accounting.signal.aborted) throw cause;
+                return { status: 'failed', why: `tool "${call.name}" threw`, ...(mutates ? { uncertain: true as const } : {}) };
+              }
               const canonical = canonicalToolOutput(rawResult, this.runtime.redact);
               if (canonical === undefined) return { status: 'gap', why: 'tool output cannot be cached' };
               return { status: 'ok', output: canonical.json, outputDigest: canonical.digest };
@@ -679,17 +692,10 @@ async function validateReplayToolInput(
   const sdk = await loadAiSdkIfInstalled();
   if (sdk === undefined) return { ok: false, why: 'recorded tool input schema could not be validated' };
   const resolved = sdk.asSchema(schema as Parameters<typeof sdk.asSchema>[0]);
-  if (resolved.validate === undefined) return { ok: true, value: input };
+  // A `jsonSchema()` without `validate` cannot check recorded input, so replay fails closed.
+  if (resolved.validate === undefined) return { ok: false, why: 'tool inputSchema has no runtime validator' };
   const result = await resolved.validate(input);
   return result.success
     ? { ok: true, value: result.value }
     : { ok: false, why: 'recorded tool input no longer matches schema' };
-}
-
-/** Drains an async-iterable tool output down to its final value, matching the AI SDK. */
-async function resolveToolOutput(value: unknown): Promise<unknown> {
-  if (typeof value !== 'object' || value === null || !(Symbol.asyncIterator in value)) return value;
-  let last: unknown;
-  for await (const chunk of value as AsyncIterable<unknown>) last = chunk;
-  return last;
 }

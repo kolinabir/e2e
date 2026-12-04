@@ -12,8 +12,8 @@ export interface ToolAnnotations {
   /**
    * Whether executing the tool can change application state. A mutating tool
    * consumes an action-budget slot and runs on the action queue. Replay
-   * re-runs recorded project tools when their output digest matches or every
-   * bound output path resolves, and hands off as a gap otherwise.
+   * re-runs recorded project tools when their output matches, or differs only
+   * in the fields later actions use, and hands off as a gap otherwise.
    */
   readonly mutates: boolean;
   /**

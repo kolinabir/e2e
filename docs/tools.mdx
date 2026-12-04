@@ -68,10 +68,16 @@ with a custom `executor`.
 | `platforms: ['ios', 'android']` | Offers the tool only on those platforms. Omit it to offer the tool on every target. |
 
 A step that calls a project tool can replay from the [cache](/cache#limits-and-gaps)
-with no model calls when the tool returns the same result or when later actions
-use fields directly from its structured JSON output (such as `{ code }` typed
-into a verification field). When the output changes unexpectedly, replay stops
-there and hands the rest of the step to the agent.
+with no model calls. Replay runs the tool again with its recorded input and
+continues when the output is the same, or when only the fields later actions
+used have changed (such as a `{ code }` typed into a verification field).
+Otherwise replay stops there and hands the rest of the step to the agent.
+
+- Replay checks the recorded input against `inputSchema`. A `jsonSchema()`
+  schema needs a `validate` function, or replay stops at the call.
+- If a mutating tool throws during replay, the agent is told the call may have
+  taken effect, and checks before it acts again.
+- With a custom `executor`, a tool call ends the replay.
 
 ## Use a service from a tool
 

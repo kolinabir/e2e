@@ -16,6 +16,12 @@
  *   >= 2), so `"1"` or `"ok"` never corrupts unrelated text.
  * - Ambiguous leaves (two outputs sharing a spelling) are skipped rather than
  *   guessed; if the output later changes, the digest check hands off safely.
+ * - Leaves match only literal text outside `{{param:...}}` placeholders, and a
+ *   leaf spelled inside an unmarked param or the instruction is never bound.
+ * - Summaries are prose: they are rewritten only for pairs a replay field
+ *   already bound, and never bind a pair themselves.
+ * - A bound call stores `maskedOutputDigest`, the digest of its output with
+ *   every bound leaf masked, so a change to any unbound field still hands off.
  * - Any tool input or output that redaction modifies (contains a configured
  *   secret) is rejected so secrets never reach disk, digests, or bound paths.
  */
@@ -26,6 +32,7 @@ import type { JsonValue } from '../types.ts';
 import { paramPointer, type ParamTemplate } from './template.ts';
 import {
   MAX_TRACE_INPUT_CHARS,
+  MAX_TRACE_SUMMARY_CHARS,
   mapActionText,
   mapDescriptorListText,
   mapTraceText,
@@ -37,6 +44,8 @@ import {
 export const MAX_TRACE_TOOL_INPUT_BYTES = 16 * 1024;
 /** Max nesting depth admitted for a recorded `callTool` input. */
 export const MAX_TRACE_TOOL_INPUT_DEPTH = 16;
+/** Max nesting depth admitted for a tool output; outputs never reach disk, only their digests do. */
+const MAX_TOOL_OUTPUT_DEPTH = 32;
 /** Max number of bound output paths stored on one `callTool` action. */
 export const MAX_TRACE_BOUND_PATHS = 64;
 /** Max length of a single bound JSON Pointer string. */
@@ -44,6 +53,10 @@ export const MAX_TRACE_BOUND_PATH_CHARS = 256;
 
 const TOOL_PLACEHOLDER_PREFIX = '{{tool:';
 const TOOL_PLACEHOLDER = /\{\{tool:(\d+):(.*?)\}\}/gsu;
+const PARAM_PLACEHOLDER = /\{\{param:.*?\}\}/gsu;
+
+/** Stands in for a bound leaf in `maskedOutputDigest`; a replay requires a scalar there, so no output can spell it. */
+const BOUND_LEAF_MASK: JsonValue = { __e2e_bound_leaf__: true };
 
 /** Minimum length for substring replacement (exact full-string matches allow shorter leaves). */
 const MIN_SUBSTRING_LEAF_CHARS = 4;
@@ -100,7 +113,7 @@ export function canonicalToolOutput(
   value: unknown,
   redact: (text: string) => string,
 ): { readonly json: JsonValue; readonly digest: string } | undefined {
-  const json = toPlainJson(value === undefined ? null : value);
+  const json = toPlainJson(value === undefined ? null : value, OUTPUT_LIMITS);
   if (json === undefined) return undefined;
   const serialized = canonicalJson(json);
   // Fail closed: a secret-bearing tool output never enters a digest or binding.
@@ -108,14 +121,30 @@ export function canonicalToolOutput(
   return { json, digest: sha256Hex(serialized) };
 }
 
+/**
+ * The digest of a tool output with each leaf at `boundPaths` masked. A
+ * replay that binds those leaves fresh still checks every other field of
+ * the output against the recording: a `ready` flag that flipped, or the
+ * unbound half of a name, hands off instead of replaying stale data.
+ */
+export function maskedOutputDigest(output: JsonValue, boundPaths: readonly string[]): string {
+  const bound = new Set(boundPaths);
+  const mask = (value: JsonValue, pointer: string): JsonValue => {
+    if (bound.has(pointer)) return BOUND_LEAF_MASK;
+    if (value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return (value as readonly JsonValue[]).map((item, index) => mask(item, paramPointer(pointer, index)));
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, mask(item, paramPointer(pointer, key))]));
+  };
+  return sha256Hex(canonicalJson(mask(output, '')));
+}
+
 /** Validates and normalizes a tool's input for cache storage, or undefined if unserializable, oversized, or secret-bearing. */
 export function sanitizeToolInput(
   value: unknown,
   redact: (text: string) => string,
 ): JsonValue | undefined {
-  const json = toPlainJson(value === undefined ? {} : value);
+  const json = toPlainJson(value === undefined ? {} : value, INPUT_LIMITS);
   if (json === undefined) return undefined;
-  if (!fitsToolInputLimits(json, 0)) return undefined;
   const serialized = canonicalJson(json);
   if (Buffer.byteLength(serialized, 'utf8') > MAX_TRACE_TOOL_INPUT_BYTES) return undefined;
   if (redact(serialized) !== serialized) return undefined;
@@ -124,7 +153,7 @@ export function sanitizeToolInput(
 
 /** Validates a JSON value already parsed from disk for `callTool.input`. */
 export function readToolInputJson(document: unknown): JsonValue | undefined {
-  if (!isPlainJsonValue(document, 0)) return undefined;
+  if (!isPlainJsonValue(document, 0, INPUT_LIMITS)) return undefined;
   const serialized = canonicalJson(document);
   return Buffer.byteLength(serialized, 'utf8') <= MAX_TRACE_TOOL_INPUT_BYTES ? document : undefined;
 }
@@ -138,7 +167,18 @@ function isUncacheableObject(value: object): boolean {
   );
 }
 
-function toPlainJson(value: unknown): JsonValue | undefined {
+/**
+ * What a plain JSON value may hold. An input is stored on disk and replayed
+ * verbatim, so its strings follow the trace input cap. An output is kept as
+ * a digest only, so a long unbound string (an email body) is fine there;
+ * the leaves a recording binds are still capped (`extractToolOutputLeaves`).
+ */
+type JsonLimits = { readonly depth: number; readonly stringChars: number };
+
+const INPUT_LIMITS: JsonLimits = { depth: MAX_TRACE_TOOL_INPUT_DEPTH, stringChars: MAX_TRACE_INPUT_CHARS };
+const OUTPUT_LIMITS: JsonLimits = { depth: MAX_TOOL_OUTPUT_DEPTH, stringChars: Number.POSITIVE_INFINITY };
+
+function toPlainJson(value: unknown, limits: JsonLimits): JsonValue | undefined {
   if (typeof value === 'object' && value !== null && isUncacheableObject(value)) return undefined;
   try {
     const text = JSON.stringify(value, (_key, entry: unknown) => {
@@ -149,38 +189,29 @@ function toPlainJson(value: unknown): JsonValue | undefined {
     });
     if (text === undefined) return undefined;
     const parsed: unknown = JSON.parse(text);
-    return isPlainJsonValue(parsed, 0) ? parsed : undefined;
+    return isPlainJsonValue(parsed, 0, limits) ? parsed : undefined;
   } catch {
     return undefined;
   }
 }
 
-function fitsToolInputLimits(value: JsonValue, depth: number): boolean {
-  if (depth > MAX_TRACE_TOOL_INPUT_DEPTH) return false;
-  if (typeof value === 'string') return value.length <= MAX_TRACE_INPUT_CHARS;
-  if (typeof value === 'number') return Number.isFinite(value);
-  if (value === null || typeof value === 'boolean') return true;
-  if (Array.isArray(value)) return (value as readonly JsonValue[]).every((item) => fitsToolInputLimits(item, depth + 1));
-  return Object.values(value).every((item) => fitsToolInputLimits(item, depth + 1));
-}
-
-function isPlainJsonValue(value: unknown, depth: number): value is JsonValue {
-  if (depth > MAX_TRACE_TOOL_INPUT_DEPTH) return false;
+function isPlainJsonValue(value: unknown, depth: number, limits: JsonLimits): value is JsonValue {
+  if (depth > limits.depth) return false;
   if (value === null || typeof value === 'boolean') return true;
   if (typeof value === 'number') return Number.isFinite(value);
-  if (typeof value === 'string') return value.length <= MAX_TRACE_INPUT_CHARS;
-  if (Array.isArray(value)) return value.every((item) => isPlainJsonValue(item, depth + 1));
+  if (typeof value === 'string') return value.length <= limits.stringChars;
+  if (Array.isArray(value)) return value.every((item) => isPlainJsonValue(item, depth + 1, limits));
   if (typeof value !== 'object') return false;
   const proto = Object.getPrototypeOf(value) as unknown;
   if (proto !== Object.prototype && proto !== null) return false;
-  return Object.values(value as Record<string, unknown>).every((item) => isPlainJsonValue(item, depth + 1));
+  return Object.values(value as Record<string, unknown>).every((item) => isPlainJsonValue(item, depth + 1, limits));
 }
 
 /** Extracts bindable string and finite-number leaves from a canonical JSON tool output. */
 export function extractToolOutputLeaves(output: JsonValue): readonly ToolOutputLeaf[] {
   const out: ToolOutputLeaf[] = [];
   const walk = (value: JsonValue, pointer: string, depth: number): void => {
-    if (depth > MAX_TRACE_TOOL_INPUT_DEPTH || pointer.length > MAX_TRACE_BOUND_PATH_CHARS) return;
+    if (depth > MAX_TOOL_OUTPUT_DEPTH || pointer.length > MAX_TRACE_BOUND_PATH_CHARS) return;
     if (typeof value === 'string') {
       if (value !== '' && value.length <= MAX_TRACE_INPUT_CHARS) out.push({ pointer, value, kind: 'string' });
       return;
@@ -223,12 +254,24 @@ export function readToolOutputLeaf(output: JsonValue, pointer: string): string |
   return undefined;
 }
 
-/** Collects every scalar string spelled in the step's instruction, params, and `unique()` templates. */
-function stepProvidedValues(
+/**
+ * What the step itself spells, which a tool leaf must never claim: `values`
+ * are exact spellings (every param scalar and `unique()` value, in each
+ * encoding), and `containers` are the texts a leaf must not sit inside (the
+ * instruction and every unmarked param scalar), so binding `example.com`
+ * never cuts into a literal param that spells it.
+ */
+interface StepProvided {
+  readonly values: ReadonlySet<string>;
+  readonly containers: readonly string[];
+}
+
+/** Collects what the step's instruction, params, and `unique()` templates spell. */
+function stepProvided(
   instruction: string,
   params: Readonly<Record<string, JsonValue>> | undefined,
   templates: readonly ParamTemplate[],
-): ReadonlySet<string> {
+): StepProvided {
   const values = new Set<string>();
   const add = (text: string): void => {
     if (text === '') return;
@@ -239,40 +282,54 @@ function stepProvidedValues(
     }
   };
   for (const template of templates) add(template.value);
-  const walk = (value: JsonValue): void => {
-    if (typeof value === 'string') add(value);
-    else if (typeof value === 'number' && Number.isFinite(value)) add(String(value));
-    else if (Array.isArray(value)) (value as readonly JsonValue[]).forEach(walk);
-    else if (value !== null && typeof value === 'object') Object.values(value).forEach(walk);
+  const marked = new Set(templates.map((template) => template.pointer));
+  const containers: string[] = instruction === '' ? [] : [instruction];
+  const walk = (value: JsonValue, pointer: string): void => {
+    if (typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value))) {
+      const text = String(value);
+      add(text);
+      if (text !== '' && !marked.has(pointer)) containers.push(text);
+      return;
+    }
+    if (Array.isArray(value)) {
+      (value as readonly JsonValue[]).forEach((item, index) => walk(item, paramPointer(pointer, index)));
+      return;
+    }
+    if (value !== null && typeof value === 'object') {
+      for (const [key, item] of Object.entries(value)) walk(item, paramPointer(pointer, key));
+    }
   };
-  if (params !== undefined) walk(params);
-  if (instruction !== '') values.add(instruction);
-  return values;
+  if (params !== undefined) walk(params, '');
+  return { values, containers };
+}
+
+/** Whether the step itself spells `text`, whole or inside the instruction or an unmarked param. */
+function isStepProvided(text: string, provided: StepProvided): boolean {
+  return provided.values.has(text) || provided.containers.some((container) => container.includes(text));
+}
+
+export interface BindToolOutputsOptions {
+  readonly instruction: string;
+  readonly params: Readonly<Record<string, JsonValue>> | undefined;
+  readonly templates: readonly ParamTemplate[];
+  readonly redact: (text: string) => string;
 }
 
 /**
- * Whether `value` is an exact leaf of an earlier tool output in this step and
- * not already supplied by the step's instruction or params. Lets `recordTrace`
- * keep a tool-fed fill as a bindable `type` action instead of turning it into
- * an unreplayable screen-derived gap (e.g. an OTP field filled from `readInbox`).
+ * Whether `value` spells an earlier tool output in this step the way
+ * `bindToolOutputs` would bind it: not supplied by the step itself and not
+ * shared by two outputs. Lets the recorder keep a tool-fed fill as a
+ * bindable `type` action instead of turning it into an unreplayable
+ * screen-derived gap (e.g. an OTP field filled from `readInbox`).
  */
 export function matchesToolOutputLeaf(
   value: string,
-  outputs: readonly JsonValue[],
-  instruction: string,
-  params: Readonly<Record<string, JsonValue>> | undefined,
+  outputs: ReadonlyMap<number, JsonValue>,
+  options: BindToolOutputsOptions,
 ): boolean {
-  if (value === '' || outputs.length === 0) return false;
-  if (instruction.includes(value)) return false;
-  const provided = stepProvidedValues('', params, []);
-  if (provided.has(value)) return false;
-  for (const output of outputs) {
-    for (const leaf of extractToolOutputLeaves(output)) {
-      if (leaf.kind === 'number' && leaf.value.length < 2) continue;
-      if (leaf.value === value) return true;
-    }
-  }
-  return false;
+  if (value === '' || outputs.size === 0) return false;
+  const provided = stepProvided(options.instruction, options.params, options.templates);
+  return candidateSpellings(outputs, Number.POSITIVE_INFINITY, provided, options.redact).some((candidate) => candidate.text === value);
 }
 
 interface CandidateSpelling {
@@ -287,8 +344,7 @@ interface CandidateSpelling {
 function candidateSpellings(
   outputs: ReadonlyMap<number, JsonValue>,
   maxSlotExclusive: number,
-  instruction: string,
-  provided: ReadonlySet<string>,
+  provided: StepProvided,
   redact: (text: string) => string,
 ): readonly CandidateSpelling[] {
   const raw: CandidateSpelling[] = [];
@@ -296,8 +352,11 @@ function candidateSpellings(
     if (slot >= maxSlotExclusive) continue;
     for (const leaf of extractToolOutputLeaves(output)) {
       if (leaf.kind === 'number' && leaf.value.length < 2) continue;
+      // A leaf or a pointer that spells a placeholder opening could not be
+      // told apart from a placeholder written here or by `unique()` templating.
+      if (leaf.value.includes('{{') || leaf.pointer.includes('{{')) continue;
       if (redact(leaf.pointer) !== leaf.pointer) continue;
-      if (provided.has(leaf.value) || instruction.includes(leaf.value)) continue;
+      if (isStepProvided(leaf.value, provided)) continue;
       const key = `${String(slot)}:${leaf.pointer}`;
       const seen = new Set<string>([leaf.value]);
       raw.push({
@@ -311,7 +370,7 @@ function candidateSpellings(
       if (leaf.value.length >= MIN_SUBSTRING_LEAF_CHARS) {
         for (const encoding of Object.keys(ENCODERS) as Encoding[]) {
           const encoded = encode(encoding, leaf.value);
-          if (encoded === undefined || encoded.length < MIN_SUBSTRING_LEAF_CHARS || seen.has(encoded) || provided.has(encoded)) continue;
+          if (encoded === undefined || encoded.length < MIN_SUBSTRING_LEAF_CHARS || seen.has(encoded) || isStepProvided(encoded, provided)) continue;
           seen.add(encoded);
           raw.push({
             slot,
@@ -343,13 +402,29 @@ function candidateSpellings(
     .toSorted((a, b) => b.text.length - a.text.length || a.slot - b.slot || a.pointer.localeCompare(b.pointer));
 }
 
+type Segment = { readonly literal: boolean; readonly text: string };
+
+/** `text` split around its `{{param:...}}` placeholders, which a tool leaf must never match inside. */
+function literalSegments(text: string): Segment[] {
+  const segments: Segment[] = [];
+  let last = 0;
+  for (const match of text.matchAll(PARAM_PLACEHOLDER)) {
+    if (match.index > last) segments.push({ literal: true, text: text.slice(last, match.index) });
+    segments.push({ literal: false, text: match[0] });
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) segments.push({ literal: true, text: text.slice(last) });
+  return segments;
+}
+
 function bindText(
   text: string,
   candidates: readonly CandidateSpelling[],
-  used: Map<number, Set<string>>,
+  used?: Map<number, Set<string>>,
 ): string {
   if (candidates.length === 0 || text === '') return text;
   const mark = (candidate: CandidateSpelling): void => {
+    if (used === undefined) return;
     let set = used.get(candidate.slot);
     if (set === undefined) {
       set = new Set<string>();
@@ -364,8 +439,7 @@ function bindText(
       return candidate.placeholder;
     }
   }
-  type Segment = { readonly literal: boolean; readonly text: string };
-  let segments: Segment[] = [{ literal: true, text }];
+  let segments = literalSegments(text);
   for (const candidate of candidates) {
     if (candidate.exactOnly) continue;
     const next: Segment[] = [];
@@ -386,17 +460,12 @@ function bindText(
   return segments.map((segment) => segment.text).join('');
 }
 
-export interface BindToolOutputsOptions {
-  readonly instruction: string;
-  readonly params: Readonly<Record<string, JsonValue>> | undefined;
-  readonly templates: readonly ParamTemplate[];
-  readonly redact: (text: string) => string;
-}
-
 /**
  * Rewrites downstream actions and postcondition fields of `trace` to reference
  * earlier `callTool` outputs via `{{tool:<slot>:<pointer>}}` placeholders, and
- * records the referenced pointers in each `CallToolAction.boundPaths`.
+ * records the referenced pointers in each `CallToolAction.boundPaths` with the
+ * output's `maskedOutputDigest`. Runs on a trace `templateTrace` already
+ * templated, so `unique()` values keep their own placeholders.
  */
 export function bindToolOutputs(
   trace: ActionTrace,
@@ -412,17 +481,21 @@ export function bindToolOutputs(
   });
   if (hasLiteral) return trace;
 
-  const provided = stepProvidedValues(options.instruction, options.params, options.templates);
+  const provided = stepProvided(options.instruction, options.params, options.templates);
+  const candidatesBefore = (slot: number): readonly CandidateSpelling[] => candidateSpellings(outputs, slot, provided, options.redact);
   const used = new Map<number, Set<string>>();
 
+  // Summaries are prose, not replay inputs: they are blanked here so a value
+  // the model only mentioned never binds a pair, and rewritten below from the
+  // pairs a replay input or an anchor bound.
   const actions: RecordedAction[] = trace.actions.map((action, index) => {
-    const candidates = candidateSpellings(outputs, index, options.instruction, provided, options.redact);
+    const candidates = candidatesBefore(index);
     if (candidates.length === 0) return action;
-    const mapped = mapActionText(action, (text) => bindText(text, candidates, used));
+    const mapped = mapActionText({ ...action, summary: '' }, (text) => bindText(text, candidates, used));
     return mapped === undefined ? action : { ...mapped, summary: action.summary };
   });
 
-  const allCandidates = candidateSpellings(outputs, trace.actions.length, options.instruction, provided, options.redact);
+  const allCandidates = candidatesBefore(trace.actions.length);
   const bindTail = (text: string): string => bindText(text, allCandidates, used);
   const endPath = trace.endPath === undefined ? undefined : bindTail(trace.endPath);
   const endAnchors = trace.endAnchors === undefined ? undefined : mapDescriptorListText(trace.endAnchors, bindTail);
@@ -432,23 +505,58 @@ export function bindToolOutputs(
   const finalizedActions = actions.map((action, index) => {
     if (action.name !== 'callTool') return action;
     const bound = used.get(index);
-    if (bound === undefined || bound.size === 0) return action;
+    const output = outputs.get(index);
+    if (bound === undefined || bound.size === 0 || output === undefined) return action;
     const boundPaths = [...bound].toSorted();
     if (boundPaths.length > MAX_TRACE_BOUND_PATHS) {
       overflowed = true;
       return action;
     }
-    return { ...action, boundPaths };
+    return { ...action, boundPaths, maskedOutputDigest: maskedOutputDigest(output, boundPaths) };
   });
   if (overflowed) return trace;
 
+  // A summary names the bound value as a placeholder too, so a hand-off's
+  // replayed prefix reads this run's value and a re-recording keeps the flow.
+  const boundKeys = new Set([...used].flatMap(([slot, pointers]) => [...pointers].map((pointer) => `${String(slot)}:${pointer}`)));
+  const summarized = finalizedActions.map((action, index) => {
+    const candidates = candidatesBefore(index).filter((candidate) => boundKeys.has(candidate.key));
+    const summary = bindText(action.summary, candidates);
+    return summary === action.summary || summary.length > MAX_TRACE_SUMMARY_CHARS ? action : { ...action, summary };
+  });
+
   return {
     ...trace,
-    actions: finalizedActions,
+    actions: summarized,
     ...(endPath === undefined ? {} : { endPath }),
     ...(endAnchors === undefined ? {} : { endAnchors }),
     ...(goneAnchors === undefined ? {} : { goneAnchors }),
   };
+}
+
+/**
+ * Whether every bound output path of every `callTool` in `trace` is read by
+ * a placeholder in a later action's replay inputs or in the end state. A
+ * stored entry whose bound path nothing reads masked a field for nothing,
+ * so its masked digest would let that field change unchecked.
+ */
+export function boundPathsReferenced(trace: ActionTrace): boolean {
+  const referenced = new Set<string>();
+  const collect = (limit: number) => (text: string): string => {
+    for (const match of text.matchAll(TOOL_PLACEHOLDER)) {
+      const parsed = parsePlaceholderTail(match[2] ?? '');
+      if (parsed !== undefined && Number(match[1]) < limit) referenced.add(`${match[1] ?? ''}:${parsed.pointer}`);
+    }
+    return text;
+  };
+  trace.actions.forEach((action, index) => mapActionText({ ...action, summary: '' }, collect(index)));
+  const tail = collect(Number.POSITIVE_INFINITY);
+  if (trace.endPath !== undefined) tail(trace.endPath);
+  if (trace.endAnchors !== undefined) mapDescriptorListText(trace.endAnchors, tail);
+  if (trace.goneAnchors !== undefined) mapDescriptorListText(trace.goneAnchors, tail);
+  return trace.actions.every(
+    (action, index) => action.name !== 'callTool' || (action.boundPaths ?? []).every((pointer) => referenced.has(`${String(index)}:${pointer}`)),
+  );
 }
 
 /** Fills `{{tool:<slot>:<pointer>[|<encoding>]}}` placeholders from `values`, or undefined if any cannot resolve. */

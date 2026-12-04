@@ -11,7 +11,7 @@ import { isKeyModifier, KEY_MODIFIERS, type KeyModifier } from '../engine/contra
 import type { ScrollDirection } from '../types.ts';
 import { VIEWPORT_LIMITS } from '../internal/geometry.ts';
 import { readBoundedText, readRecordedModel } from './trace-fields.ts';
-import { MAX_TRACE_BOUND_PATH_CHARS, MAX_TRACE_BOUND_PATHS, readToolInputJson } from './tool-template.ts';
+import { boundPathsReferenced, MAX_TRACE_BOUND_PATH_CHARS, MAX_TRACE_BOUND_PATHS, readToolInputJson } from './tool-template.ts';
 import {
   DESCRIPTOR_FIELDS,
   each,
@@ -144,7 +144,7 @@ function readActionTrace(document: unknown): ActionTrace | undefined {
   if (actions === undefined) return undefined;
   const keyedBy = readKeyContext(raw['keyedBy']);
 
-  return {
+  const trace: ActionTrace = {
     actions,
     executor: {
       name: executorName,
@@ -161,6 +161,7 @@ function readActionTrace(document: unknown): ActionTrace | undefined {
     ...(truncated === undefined ? {} : { truncated }),
     ...(keyedBy === undefined ? {} : { keyedBy }),
   };
+  return boundPathsReferenced(trace) ? trace : undefined;
 }
 
 /** One side of the recorded delta: absent reads as empty, anything malformed or over the cap as undefined. */
@@ -333,6 +334,10 @@ function readRecordedAction(document: unknown): RecordedAction | undefined {
         return undefined;
       }
       const boundRaw = raw['boundPaths'];
+      const maskedOutputDigest = raw['maskedOutputDigest'];
+      // Bound paths are checked through the masked digest: one without the other replays unchecked fields.
+      if ((boundRaw === undefined) !== (maskedOutputDigest === undefined)) return undefined;
+      if (maskedOutputDigest !== undefined && (typeof maskedOutputDigest !== 'string' || !SHA256_HEX.test(maskedOutputDigest))) return undefined;
       let boundPaths: string[] | undefined;
       if (boundRaw !== undefined) {
         if (!Array.isArray(boundRaw) || boundRaw.length === 0 || boundRaw.length > MAX_TRACE_BOUND_PATHS) return undefined;
@@ -349,7 +354,7 @@ function readRecordedAction(document: unknown): RecordedAction | undefined {
         mutates,
         input,
         outputDigest,
-        ...(boundPaths === undefined ? {} : { boundPaths }),
+        ...(boundPaths === undefined || typeof maskedOutputDigest !== 'string' ? {} : { boundPaths, maskedOutputDigest }),
       };
     }
     default:

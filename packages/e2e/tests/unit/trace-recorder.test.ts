@@ -260,6 +260,15 @@ describe('TraceRecorder', () => {
       expect(recorder.finalize(conclusion)?.actions).toEqual([gap]);
     });
 
+    it('turns the pieces into a derived gap while a read-only tool call before them is still running', () => {
+      const recorder = makeRecorder();
+      const slot = recorder.reserveToolGap('read_inbox');
+      typeDigits(recorder);
+      recorder.gapFrom(1, 'minted-token');
+      recorder.completeToolCall(slot, { tool: 'read_inbox', mutates: false, input: {}, output: { unread: 1 } });
+      expect(recorder.finalize(conclusion)?.actions).toEqual([expect.objectContaining({ name: 'callTool', tool: 'read_inbox' }), gap]);
+    });
+
     it('changes nothing on a truncated recording, which never replays', () => {
       const recorder = makeRecorder({ maxActions: 3 });
       typeDigits(recorder);
@@ -288,6 +297,37 @@ describe('TraceRecorder', () => {
     const trace = recorder.finalize(conclusion);
     expect(trace?.actions.map((action) => action.name)).toEqual(['tap', 'tool']);
     expect(trace?.truncated).toBeUndefined();
+  });
+
+  it('truncates past the action cap while a read-only tool call is still running', () => {
+    const recorder = makeRecorder({ maxActions: 2 });
+    recorder.reserveToolGap('read_inbox');
+    recorder.record({ name: 'tap', node: upgradeButton });
+    recorder.record({ name: 'tap', node: upgradeButton });
+    expect(recorder.finalize(conclusion)?.truncated).toBe(true);
+  });
+
+  it('keeps a tool call a gap when it threw, or when its name holds a secret', () => {
+    const recorder = makeRecorder({ secrets: new Map([['tok', 's3cret-999']]) });
+    const threw = recorder.reserveToolGap('read_inbox');
+    recorder.finishToolGap(threw);
+    recorder.completeToolCall(threw, { tool: 'read_inbox', mutates: false, input: {}, output: { unread: 1 } });
+    const named = recorder.reserveToolGap('s3cret-999');
+    recorder.completeToolCall(named, { tool: 's3cret-999', mutates: false, input: {}, output: { unread: 1 } });
+
+    const trace = recorder.finalize(conclusion);
+    expect(trace?.actions.map((action) => action.name)).toEqual(['tool', 'tool']);
+    expect(JSON.stringify(trace)).not.toContain('s3cret-999');
+    expect(recorder.recordedToolOutputs().size).toBe(0);
+  });
+
+  it('records a tool call with a long unbound output string', () => {
+    const recorder = makeRecorder();
+    const slot = recorder.reserveToolGap('read_email');
+    const output = { code: '482910', body: 'x'.repeat(10_000) };
+    recorder.completeToolCall(slot, { tool: 'read_email', mutates: false, input: { id: 'msg_1' }, output });
+    expect(recorder.finalize(conclusion)?.actions[0]).toMatchObject({ name: 'callTool', input: { id: 'msg_1' } });
+    expect(recorder.recordedToolOutputs().get(0)).toEqual(output);
   });
 
   it('upgrades a reserved tool gap to a replayable callTool, and keeps a gap when secrets appear', () => {

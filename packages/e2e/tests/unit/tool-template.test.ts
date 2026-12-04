@@ -4,15 +4,19 @@ import {
   canonicalToolOutput,
   expandToolAction,
   expandToolTracePostcondition,
+  maskedOutputDigest,
   matchesToolOutputLeaf,
   readToolOutputLeaf,
   sanitizeToolInput,
 } from '@e2e-dev/core/lib/cache/tool-template';
+import { expandTrace, templateTrace } from '@e2e-dev/core/lib/cache/template';
 import type { ActionTrace } from '@e2e-dev/core/lib/cache/trace';
 import type { JsonValue } from '@e2e-dev/core/lib/types';
 
 const identity = (text: string): string => text;
 const redactSecret = (secret: string) => (text: string): string => text.replaceAll(secret, '<secret:tok>');
+
+const bindOptions = (instruction: string, params?: Record<string, JsonValue>) => ({ instruction, params, templates: [], redact: identity });
 
 const baseTrace = (actions: ActionTrace['actions'], extra: Partial<ActionTrace> = {}): ActionTrace => ({
   actions,
@@ -49,6 +53,12 @@ describe('tool-template', () => {
       expect(canonicalToolOutput(new Error('boom'), identity)).toBeUndefined();
       expect(canonicalToolOutput((async function* () { yield 'x'; })(), identity)).toBeUndefined();
       expect(sanitizeToolInput({ big: 'x'.repeat(5_000) }, identity)).toBeUndefined();
+    });
+
+    it('accepts a long unbound output string that a stored input would refuse', () => {
+      const output = { code: '482910', body: `Your code is 482910. ${'x'.repeat(10_000)}` };
+      expect(canonicalToolOutput(output, identity)?.json).toEqual(output);
+      expect(sanitizeToolInput(output, identity)).toBeUndefined();
     });
   });
 
@@ -96,7 +106,7 @@ describe('tool-template', () => {
 
       // Action 0 happened before the tools: must stay literal.
       expect(bound.actions[0]).toMatchObject({ name: 'type', value: '482910' });
-      expect(bound.actions[1]).toMatchObject({ name: 'callTool', boundPaths: ['/id'] });
+      expect(bound.actions[1]).toMatchObject({ name: 'callTool', boundPaths: ['/id'], maskedOutputDigest: maskedOutputDigest({ id: 'msg_101' }, ['/id']) });
       expect(bound.actions[2]).toMatchObject({ name: 'callTool', input: { id: '{{tool:1:/id}}' }, boundPaths: ['/code', '/link', '/token'] });
       expect(bound.actions[3]).toMatchObject({ name: 'type', value: '{{tool:2:/code}}' });
       expect(bound.actions[4]).toMatchObject({ name: 'navigate', url: '{{tool:2:/link}}' });
@@ -153,10 +163,71 @@ describe('tool-template', () => {
       expect(bound.actions[1]).toMatchObject({ boundPaths: ['/pin'] });
     });
 
-    it('matchesToolOutputLeaf skips values already in instruction or params', () => {
-      expect(matchesToolOutputLeaf('482910', [{ code: '482910' }], 'verify', undefined)).toBe(true);
-      expect(matchesToolOutputLeaf('482910', [{ code: '482910' }], 'enter 482910', undefined)).toBe(false);
-      expect(matchesToolOutputLeaf('ada@test', [{ email: 'ada@test' }], 'verify', { email: 'ada@test' })).toBe(false);
+    it('matchesToolOutputLeaf skips values already in instruction or params, and values two outputs share', () => {
+      const one = (output: JsonValue) => new Map<number, JsonValue>([[0, output]]);
+      expect(matchesToolOutputLeaf('482910', one({ code: '482910' }), bindOptions('verify'))).toBe(true);
+      expect(matchesToolOutputLeaf('482910', one({ code: '482910' }), bindOptions('enter 482910'))).toBe(false);
+      expect(matchesToolOutputLeaf('ada@test', one({ email: 'ada@test' }), bindOptions('verify', { email: 'ada@test' }))).toBe(false);
+      expect(matchesToolOutputLeaf('example.com', one({ domain: 'example.com' }), bindOptions('verify', { note: 'mail example.com users' }))).toBe(false);
+      const shared = new Map<number, JsonValue>([[0, { code: '482910' }], [1, { last: '482910' }]]);
+      expect(matchesToolOutputLeaf('482910', shared, bindOptions('verify'))).toBe(false);
+    });
+
+    it('never binds a pair from summary text alone, and names bound values in summaries', () => {
+      const digest = canonicalToolOutput({ id: 'msg_101' }, identity)!.digest;
+      const call: ActionTrace['actions'][number] = { name: 'callTool', summary: 'tool list_inbox', tool: 'list_inbox', mutates: false, input: {}, outputDigest: digest };
+      const outputs = new Map<number, JsonValue>([[0, { id: 'msg_101' }]]);
+
+      const mentioned = bindToolOutputs(
+        baseTrace([call, { name: 'tap', summary: 'open message msg_101', target: { role: 'button', name: 'Open' } }]),
+        outputs,
+        bindOptions('read the inbox'),
+      );
+      expect(mentioned.actions[0]).not.toHaveProperty('boundPaths');
+      expect(mentioned.actions[0]).not.toHaveProperty('maskedOutputDigest');
+      expect(mentioned.actions[1]).toMatchObject({ summary: 'open message msg_101' });
+
+      const typed = bindToolOutputs(
+        baseTrace([call, { name: 'type', summary: 'type "msg_101" into textbox "Id"', target: { role: 'textbox', name: 'Id' }, value: 'msg_101' }]),
+        outputs,
+        bindOptions('read the inbox'),
+      );
+      expect(typed.actions[0]).toMatchObject({ boundPaths: ['/id'] });
+      expect(typed.actions[1]).toMatchObject({ summary: 'type "{{tool:0:/id}}" into textbox "Id"', value: '{{tool:0:/id}}' });
+    });
+
+    it('keeps a unique() value whole when a tool leaf is spelled inside it', () => {
+      const digest = canonicalToolOutput({ domain: 'example.com' }, identity)!.digest;
+      const recorded = baseTrace([
+        { name: 'callTool', summary: 'tool mail_domain', tool: 'mail_domain', mutates: false, input: {}, outputDigest: digest },
+        { name: 'type', summary: 'type email', target: { role: 'textbox', name: 'Email' }, value: 'ada+1733@example.com' },
+        { name: 'navigate', summary: 'open inbox', url: 'https://example.com/inbox' },
+      ]);
+      const params = { email: 'ada+1733@example.com' };
+      const templated = templateTrace(recorded, [{ pointer: '/email', value: 'ada+1733@example.com' }])!;
+      const bound = bindToolOutputs(templated, new Map([[0, { domain: 'example.com' }]]), {
+        instruction: 'sign up with {email}',
+        params,
+        templates: [{ pointer: '/email', value: 'ada+1733@example.com' }],
+        redact: identity,
+      });
+      expect(bound.actions[1]).toMatchObject({ value: '{{param:/email}}' });
+      expect(bound.actions[2]).toMatchObject({ url: 'https://{{tool:0:/domain}}/inbox' });
+
+      const replayed = expandTrace(bound, [{ pointer: '/email', value: 'ada+2000@example.com' }])!;
+      const values = new Map([['0:/domain', 'example.org']]);
+      expect(expandToolAction(replayed.actions[1]!, values)).toMatchObject({ value: 'ada+2000@example.com' });
+      expect(expandToolAction(replayed.actions[2]!, values)).toMatchObject({ url: 'https://example.org/inbox' });
+    });
+  });
+
+  describe('maskedOutputDigest', () => {
+    it('ignores the bound leaves and catches a change in any other field', () => {
+      expect(maskedOutputDigest({ ready: true, id: 'item-1' }, ['/id'])).toBe(maskedOutputDigest({ ready: true, id: 'item-2' }, ['/id']));
+      expect(maskedOutputDigest({ ready: true, id: 'item-1' }, ['/id'])).not.toBe(maskedOutputDigest({ ready: false, id: 'item-2' }, ['/id']));
+      expect(maskedOutputDigest({ first: 'Ada', last: 'Lovelace' }, ['/first'])).not.toBe(
+        maskedOutputDigest({ first: 'Grace', last: 'Hopper' }, ['/first']),
+      );
     });
   });
 });

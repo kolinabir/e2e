@@ -21,6 +21,7 @@ import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue
 import { PROJECT_TOOL_EVENT_PREFIX, READ_ONLY_GRAMMAR, type GrammarActionName } from './action-names.ts';
 import { actionEvent, containerKey, describeAction, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
 import { describePosition, hasTwinsWithoutTestId } from '../cache/relocate.ts';
+import { sanitizeToolInput } from '../cache/tool-template.ts';
 import { appNavigation } from '../cache/route.ts';
 import { isTapActionName, type NodeActionName, type PointActionName, type RecordedAction } from '../cache/trace.ts';
 import { derivedJoinReason, derivedReason } from './derived.ts';
@@ -424,11 +425,18 @@ export class ActionDispatcher {
         : replayable
           ? trace?.reserveToolGap(call.name)
           : (trace?.recordGap(call.name), undefined);
+      // Taken before the body runs: `execute` may change the object it was handed.
+      const input = slot === undefined ? undefined : sanitizeToolInput(call.input, this.runtime.redact);
       const name = `${PROJECT_TOOL_EVENT_PREFIX}${call.name}`;
-      const value = await instrumentPhase(this.runtime, { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name }, body);
-      if (replayable && !deferRecord) {
-        trace?.completeToolCall(slot, { tool: call.name, mutates: call.mutates, input: call.input, output: value });
+      let value: T;
+      try {
+        value = await instrumentPhase(this.runtime, { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name }, body);
+      } catch (cause) {
+        trace?.finishToolGap(slot);
+        throw cause;
       }
+      if (input === undefined) trace?.finishToolGap(slot);
+      else trace?.completeToolCall(slot, { tool: call.name, mutates: call.mutates, input, output: value });
       if (call.mutates) {
         this.armAfter('tool');
         await this.notify('tool', (fields) => ({ ...fields, action: `${PROJECT_TOOL_EVENT_PREFIX}${call.name}`, summary: `ran ${call.name}` }));

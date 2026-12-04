@@ -13,7 +13,7 @@
  */
 
 import { isRelocatableDescriptor, MAIN_LIST_SHARE, relocateDescriptor, relocationGroupCounter, type RelocationFailure, type RelocationResult } from '../cache/relocate.ts';
-import { expandToolAction, expandToolTracePostcondition, readToolOutputLeaf } from '../cache/tool-template.ts';
+import { expandToolAction, expandToolTracePostcondition, maskedOutputDigest, readToolOutputLeaf } from '../cache/tool-template.ts';
 import {
   isNodeAction,
   isTapActionName,
@@ -28,6 +28,8 @@ import type { SemanticNode, ViewportPoint } from '../engine/surface.ts';
 import type { RedactedNode } from './observation.ts';
 import { hasCause } from '../internal/errors.ts';
 import { clampToViewport, containsPoint, type Box } from '../internal/geometry.ts';
+import { canonicalJson } from '../internal/ids.ts';
+import { bound } from '../internal/text.ts';
 import { sleep } from '../internal/time.ts';
 import type { JsonValue, ScrollDirection } from '../types.ts';
 import {
@@ -43,6 +45,9 @@ const RETRY_DELAYS_MS = [100, 300, 600, 1_000, 3_000] as const;
 
 /** Ceiling on one poll's total wait, inside whatever the deadline allows. */
 const RETRY_TIMEOUT_MS = 15_000;
+
+/** How much of a replayed tool's output its summary carries into a hand-off. */
+const REPLAYED_TOOL_OUTPUT_CHARS = 200;
 
 /** The nodes of one observation, keyed by their per-observation ids. */
 export type ObservedNodes = ReadonlyMap<string, RedactedNode>;
@@ -104,7 +109,7 @@ export interface ReplayOutcome {
   readonly total: number;
   /** Prose summaries of the executed actions, for the hand-off notice. */
   readonly summaries: readonly string[];
-  /** Trace with bound `{{tool:...}}` placeholders in end postconditions filled from this replay's tool outputs. */
+  /** On a completed replay of a trace with bound tool calls: its actions and end state with `{{tool:...}}` filled from this replay's tool outputs. */
   readonly resolvedTrace?: ActionTrace;
   /** Present exactly when `completed` is false. */
   readonly stopReason?: ReplayHandOffReason;
@@ -313,17 +318,32 @@ export async function replayTrace(
     return { completed: false, executed: summaries.length, total, summaries, stopReason, ...(stoppedAt === undefined ? {} : { stoppedAt }) };
   };
 
+  // Only a trace with a bound tool call wrote `{{tool:...}}` placeholders;
+  // in any other trace that text is a typed literal and replays as one.
+  const hasToolBindings = trace.actions.some((action) => action.name === 'callTool' && (action.boundPaths?.length ?? 0) > 0);
   const boundValues = new Map<string, string>();
+  const resolvedActions: RecordedAction[] = [];
   let previous: RecordedAction | undefined;
   for (const [position, rawAction] of trace.actions.entries()) {
     current = { index: position + 1, summary: rawAction.summary };
     if (!host.traceEligible) return stop('action-failed');
-    const action = expandToolAction(rawAction, boundValues);
+    const action = hasToolBindings ? expandToolAction(rawAction, boundValues) : rawAction;
     if (action === undefined) return stop('gap', undefined, 'missing bound tool output');
+    // The look before this action: the start capture serves the first one;
+    // after that, the previous action's settle policy says how far a fresh
+    // capture settles.
+    const look: Look =
+      previous === undefined
+        ? options.initial === undefined
+          ? HELD_STILL
+          : { kind: 'in-hand', screen: options.initial }
+        : { kind: 'capture', settle: SETTLE_AFTER[previous.name].look };
     if (action.name === 'callTool') {
       if (host.callTool === undefined) return stop('gap');
       let result: ReplayToolResult;
       try {
+        // A mutation reads no screen either, so it takes a free action's look.
+        if (action.mutates && previous !== undefined && options.looksBeforeFree?.() === true) await firstLook(host, look);
         result = await host.callTool({ name: action.tool, mutates: action.mutates, input: action.input });
       } catch (cause) {
         if (isReplayFatal(cause, host.signal)) throw cause;
@@ -334,7 +354,9 @@ export async function replayTrace(
         if (result.uncertain === true) return { ...stop('action-uncertain'), uncertainAction: action.summary };
         return stop('action-failed', undefined, result.why);
       }
-      if (result.status === 'gap') return stop('gap', undefined, result.why);
+      // `execute` ran before its output proved uncacheable: a mutation is
+      // counted, so the hand-off never runs it again from the top.
+      if (result.status === 'gap') return stop('gap', action.mutates ? action.summary : undefined, result.why);
       const paths = action.boundPaths ?? [];
       const extracted: [string, string][] = [];
       let missingPath: string | undefined;
@@ -350,7 +372,10 @@ export async function replayTrace(
         if (action.mutates) summaries.push(action.summary);
         return stop('gap', undefined, `bound output ${missingPath === '' ? '/' : missingPath} changed type or is missing`);
       }
-      if (result.outputDigest !== action.outputDigest && paths.length === 0) {
+      const unchanged = paths.length === 0
+        ? result.outputDigest === action.outputDigest
+        : maskedOutputDigest(result.output, paths) === action.maskedOutputDigest;
+      if (!unchanged) {
         if (action.mutates) summaries.push(action.summary);
         return stop('gap', undefined, 'tool output changed');
       }
@@ -358,7 +383,9 @@ export async function replayTrace(
       if (!action.mutates) {
         host.commitReplayedTool?.({ tool: action.tool, mutates: false, input: action.input, output: result.output });
       }
-      summaries.push(action.summary);
+      // The output rides along, so a later hand-off tells the executor what this run's tool returned.
+      summaries.push(`${action.summary} -> ${bound(canonicalJson(result.output), REPLAYED_TOOL_OUTPUT_CHARS)}`);
+      resolvedActions.push(action);
       if (action.mutates) previous = action;
       continue;
     }
@@ -366,15 +393,6 @@ export async function replayTrace(
     if (planned.kind === 'gap') {
       return { ...stop('gap'), ...(planned.derived === undefined ? {} : { derived: planned.derived }) };
     }
-    // The look before this action: the start capture serves the first one;
-    // after that, the previous action's settle policy says how far a fresh
-    // capture settles.
-    const look: Look =
-      previous === undefined
-        ? options.initial === undefined
-          ? HELD_STILL
-          : { kind: 'in-hand', screen: options.initial }
-        : { kind: 'capture', settle: SETTLE_AFTER[previous.name].look };
     // Repeats of a folded scroll done before it failed moved the screen: the
     // hand-off counts them as executed, so the executor is not told the
     // screen is untouched.
@@ -455,11 +473,13 @@ export async function replayTrace(
       return stop('action-failed', partial(), firstLine(cause));
     }
     summaries.push(action.summary);
+    resolvedActions.push(action);
     previous = action;
   }
-  const resolvedTrace = expandToolTracePostcondition(trace, boundValues);
-  if (resolvedTrace === undefined) return stop('gap', undefined, 'missing bound tool output in end state');
-  return { completed: true, executed: summaries.length, total, summaries, ...(resolvedTrace === trace ? {} : { resolvedTrace }) };
+  if (!hasToolBindings) return { completed: true, executed: summaries.length, total, summaries };
+  const resolved = expandToolTracePostcondition(trace, boundValues);
+  if (resolved === undefined) return stop('gap', undefined, 'missing bound tool output in end state');
+  return { completed: true, executed: summaries.length, total, summaries, resolvedTrace: { ...resolved, actions: resolvedActions } };
 }
 
 /**

@@ -234,22 +234,31 @@ export class StepTraceSession {
   /** Upgrades a reserved tool slot to a replayable `callTool` once its output is known. */
   completeToolCall(
     index: number | undefined,
-    call: { readonly tool: string; readonly mutates: boolean; readonly input: unknown; readonly output: unknown },
+    call: { readonly tool: string; readonly mutates: boolean; readonly input: JsonValue; readonly output: unknown },
   ): void {
     this.recorder?.completeToolCall(index, call);
   }
 
+  /** Leaves a reserved tool slot a replay-ending gap. */
+  finishToolGap(index: number | undefined): void {
+    this.recorder?.finishToolGap(index);
+  }
+
   /** Records one completed replayable project-tool call directly (used after replay commits a read-only call). */
-  recordToolCall(call: { readonly tool: string; readonly mutates: boolean; readonly input: unknown; readonly output: unknown }): void {
+  recordToolCall(call: { readonly tool: string; readonly mutates: boolean; readonly input: JsonValue; readonly output: unknown }): void {
     this.recorder?.recordToolCall(call);
     this.countAfterEndMismatch();
   }
 
-  /** Whether `value` is an exact leaf of an earlier replayable tool output in this step. */
+  /** Whether `value` spells an earlier replayable tool output in this step the way staging would bind it. */
   matchesToolOutput(value: string): boolean {
     if (this.recorder === undefined) return false;
-    const outputs = [...this.recorder.recordedToolOutputs().values()];
-    return matchesToolOutputLeaf(value, outputs, this.options.instruction, this.options.params);
+    return matchesToolOutputLeaf(value, this.recorder.recordedToolOutputs(), {
+      instruction: this.options.instruction,
+      params: this.options.params,
+      templates: this.options.templates,
+      redact: this.options.redact,
+    });
   }
 
   /** Records a fill whose value was this run's data as a replay-ending gap, with the rule that said so. */
@@ -688,15 +697,16 @@ export class StepTraceSession {
       if (this.info !== undefined) this.info = { ...this.info, notRecorded: 'param-collision' };
       return 'skipped';
     }
-    const boundTrace = bindToolOutputs(trace, recorder.recordedToolOutputs(), {
+    const templated = templateTrace(trace, this.options.templates);
+    if (templated === undefined) return 'skipped';
+    // Bound after templating, so a tool leaf never cuts into a `unique()` value.
+    const withTools = bindToolOutputs(templated, recorder.recordedToolOutputs(), {
       instruction: this.options.instruction,
       params: this.options.params,
       templates: this.options.templates,
       redact: this.options.redact,
     });
-    const templated = templateTrace(boundTrace, this.options.templates);
-    if (templated === undefined) return 'skipped';
-    this.cache.staged.push({ kind: 'write', keyHash: this.keyHash, trace: templated, stepIndex: this.options.stepIndex });
+    this.cache.staged.push({ kind: 'write', keyHash: this.keyHash, trace: withTools, stepIndex: this.options.stepIndex });
     return 'staged';
   }
 

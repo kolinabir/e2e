@@ -152,7 +152,7 @@ export function mobileTools(
     alert: defineTool(
       deviceTool({
         description:
-          'Accept or dismiss a visible system alert or permission prompt. Use it when the alert\'s buttons are not listed on screen; a listed button tapped by id is the same tap and replays from the trace cache, this tool does not.',
+          'Accept or dismiss a visible system alert or permission prompt. Use it when the alert\'s buttons are not listed on screen; otherwise tap the listed button by id.',
         inputSchema: z.object({ action: z.enum(['accept', 'dismiss']) }),
         execute: async ({ action }, options) => {
           const surface = active();
